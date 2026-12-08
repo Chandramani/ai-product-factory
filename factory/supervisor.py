@@ -70,11 +70,12 @@ class Supervisor:
 
     def approve(self, ticket_id, accept_risk=False):
         ticket = self.ledger.get(ticket_id)
-        if ticket['status'] != 'awaiting_approval' or not ticket['run_id']:
+        if ticket['status'] not in ('awaiting_approval', 'awaiting_combined_approval') or not ticket['run_id']:
             raise FactoryError('Only a checked ticket awaiting approval can be approved')
         run = self.factory.load_run(ticket['run_id'])
         if run['status'] != 'awaiting_approval' or digest(self.factory.config()) != run['config_hash']:
             raise FactoryError('Run or policy changed; retry the ticket')
+        self.factory.verify_release_contract(run)
         self.factory.verify_candidates(run)
         if run['risks'] and not accept_risk:
             raise FactoryError('Inspect escalations and pass --accept-risk')
@@ -90,7 +91,7 @@ class Supervisor:
 
     def drain(self):
         results = []
-        if any(t['status'] in ('merge_blocked', 'partial_merge') for t in self.ledger.board()):
+        if any(t['status'] in ('merge_blocked', 'partial_merge', 'awaiting_combined_approval') for t in self.ledger.board()):
             return results  # Explicit retry/rejection or manual recovery is required to restart the line.
         for ticket in self.ledger.board():
             if ticket['status'] != 'approved':
@@ -105,7 +106,8 @@ class Supervisor:
                 results.append({'ticket': ticket['id'], 'status': result['status']})
             except (FactoryError, OSError) as exc:
                 run = self.factory.load_run(ticket['run_id'])
-                status = 'partial_merge' if run['status'] == 'partial_merge' else 'merge_blocked'
+                status = ('partial_merge' if run['status'] == 'partial_merge' else
+                          'awaiting_combined_approval' if str(exc).startswith('Inspect combined review-note dispositions') else 'merge_blocked')
                 self.ledger.update(ticket['id'], status=status, error=str(exc))
                 self.ledger.improve('Merge queue blocked', str(exc), source='merge:' + ticket['run_id'])
                 results.append({'ticket': ticket['id'], 'status': status, 'error': str(exc)})
@@ -133,6 +135,10 @@ class Supervisor:
             prior = self.factory.load_run(ticket['run_id'])
             if prior['status'] == 'partial_merge':
                 raise FactoryError('Partial merges require manual recovery')
+            from .core import write
+            write(self.factory.state / 'retry-context' / (ticket_id + '.json'),
+                  {'run_id': prior['id'], 'error': ticket.get('error'), 'review': prior.get('review'),
+                   'approval': prior.get('approval'), 'note_dispositions': prior.get('note_dispositions', [])})
         # Retain old runs/branches. New attempt uses current bases and fresh model sessions.
         return self.ledger.update(ticket_id, status='ready', accept_risk=False, clear_run=True)
 
@@ -146,7 +152,7 @@ class Supervisor:
             else:
                 run = self.factory.load_run(ticket['run_id'])
                 status = run['status']
-                if status in ('starting', 'building', 'checking', 'reviewing', 'approving'):
+                if status in ('starting', 'building', 'checking', 'reviewing', 'approving', 'testing'):
                     status = 'needs_recovery'
                 if status == 'merging':
                     # A crash between Git's update and journal write is ambiguous; never retry blindly.

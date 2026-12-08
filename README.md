@@ -4,6 +4,10 @@ Coordinate your installed **Codex or Claude Code** across isolated local reposit
 
 Use one tool for every role or mix them. **Every role starts in a fresh session**; the builder never reviews its own conversation. Runtime: Python 3.11+, Git, standard library only. MIT licensed.
 
+![How AI Product Factory works](docs/assets/how-it-works.png)
+
+The [editable SVG](docs/assets/how-it-works.svg) shows the six independent sessions and the controller-owned merge gate.
+
 ## Start locally
 
 Authenticate at least one coding CLI in your terminal. From this source checkout:
@@ -56,10 +60,10 @@ Selected originals must be clean and on attached branches. The factory never sta
 python3 -m factory providers --all codex
 python3 -m factory providers --all claude
 # Optional per-role overrides:
-python3 -m factory providers --builder codex --reviewer claude
+python3 -m factory providers --builder codex --test-planner claude --tester claude --reviewer claude
 ```
 
-Roles: `planner`, `builder`, `reviewer`, `approver`. A fresh registry chooses an available tool as its default, with no fixed vendor pipeline. In configuration:
+Roles: `planner`, `test_planner`, `builder`, `tester`, `reviewer`, `approver`. A fresh registry chooses an available tool as its default, with no fixed vendor pipeline. In configuration:
 
 ```json
 {
@@ -70,7 +74,7 @@ Roles: `planner`, `builder`, `reviewer`, `approver`. A fresh registry chooses an
 
 This is an excerpt; keep the rest of your registry. Legacy role keys remain readable. CLI updates preserve compatibility and write explicit overrides. Role instructions can be extended in local `.factory/prompts/ROLE.md`; project conventions live in local `.factory/instructions/NAME.md` or existing repository instruction files.
 
-The factory delegates native tool loops and subagent use to the coding tools. It does not implement model APIs, token memory, tool routing, or a replacement coding agent. The planner/approver have read tools; builder and reviewer can use native shell workflows. Claude uses native automatic approval for shell calls, with permission prompts disabled in headless sessions; blocked commands fail rather than bypassing policy. Codex uses workspace-write for builders and read-only for other roles. No permission, sandbox or hook-trust bypass modes are supported.
+The factory delegates native tool loops and subagent use to the coding tools. It does not implement model APIs, token memory, tool routing, or a replacement coding agent. The planner/approver have read tools; test planning, implementation, test authoring and review can use appropriate native shell workflows. Claude uses native automatic approval for shell calls, with permission prompts disabled in headless sessions; blocked commands fail rather than bypassing policy. Codex uses workspace-write for builders/test authors and read-only for planning/review/approval roles. No permission, sandbox or hook-trust bypass modes are supported.
 
 ## Queue tickets and run in parallel
 
@@ -91,9 +95,21 @@ python3 -m factory dispatch --workers 3 --limit 5
 
 One supervisor owns the SQLite ticket board. Independent worker sessions run in separate worktrees. Declared dependency tickets must be merged before a dependent starts. Overlapping declared resource scopes serialize ownership; disjoint scopes can build concurrently. Empty scopes permit parallel builds, with conflicts handled at integration. Dependencies are explicit; the factory does not pretend to infer every architectural relationship.
 
+## Independent test planning and authoring
+
+After the specification, a **fresh test planner** inspects the target repo and produces `test-plan.json`: concrete success, failure and regression cases mapped to every acceptance criterion. It must use the target project's framework, not infer a test command from the factory repository. Testing plans may waive new tests only for documentation-only changes with a reason.
+
+After the native builder finishes, a **fresh independent tester** adds or extends actual tests in the target repo. It receives the specification and independent test plan, not the builder's self-assessment. The controller hashes files before and after this station: production, policy, instruction and dependency edits are rejected. Test-only paths can be configured with `test_paths`; defaults cover common `tests/`, `test/`, `.test.*` and `.spec.*` layouts. Custom layouts need explicit paths.
+
+`test-report.json` maps the acceptance criteria to test cases and identifies actual test files. A code-changing first attempt cannot claim test completion without a real test change. Existing developer tests may complement these tests but do not replace the independent station. Later builders may not rewrite or delete independently authored test files; their hashes are retained between attempts. This also freezes snapshots or other files changed by the tester: regenerating them requires separate review. Hashes do not prove test quality or prevent indirect weakening through helpers; independent review and external evals remain necessary. Failures go back to a fresh builder; test authors must not weaken tests to make code pass. Required suites, configured external evals and independent inspection are still separate gates.
+
+The report explicitly states which project evals are configured. Empty `evals` means **no separate project evaluation command**, not an automatic evaluation. Recognized successful-but-empty test collection output is rejected unless `allow_empty_tests` is explicitly enabled in that repo's profile.
+
 ## Inspection, approval and the merge queue
 
 Each successful build is committed by the controller and inspected in a **different fresh checkout**. The inspection station reruns setup, required tests, acceptance evaluations and inspection probes; the reviewer can run additional read-only shell checks and must account for every acceptance criterion. The reviewer receives diffs and fresh evidence, not the builder's self-assessment.
+
+Every reviewer note requires an exact, ordered disposition from the approver: **accepted risk** (reason and evidence), **follow-up** (a durable improvement record), or **rework** (another bounded implementation/test/review round). Missing, duplicate or changed note text fails the gate. Accepted risks and follow-ups require human acknowledgement. A later reviewer must explicitly verify each prior rework note before it can be marked resolved. The original spec, independent testing plan, dispositions, follow-up IDs and resolution evidence are recorded in `final-plan.json` and the report.
 
 The approver is another fresh session. Deterministic rules override its recommendation for protected files and oversized changes. A model cannot override failed checks or grant itself publishing permission.
 
@@ -113,9 +129,9 @@ python3 -m factory dispatch --workers 3 --auto-merge
 python3 -m factory run --repos service --ticket /path/to/ticket.md --auto-merge
 ```
 
-Automatic merging applies only to changes with passing independent checks/review, no hard escalations, and a MERGE recommendation. The default requires human approval. A REJECT recommendation cannot be approved through the ordinary merge command.
+Automatic merging applies only to changes with passing independent checks/review, no hard escalations, and a MERGE recommendation. The default profile protects `tests/` directories, so code tickets that add independent tests normally require human acknowledgement; automatic merging of those tickets requires a deliberate reviewed change to that local policy. The default requires human approval. A REJECT recommendation cannot be approved through the ordinary merge command. Historical runs created before the independent-testing/disposition release contract cannot be grandfathered into approval; start a fresh run under the current policy.
 
-The queue serially prepares changes against current target branches and reruns setup/checks on combined code. If targets advanced, another fresh semantic review checks the combined result. Integration failure stops the queue; resolve/retry/reject the blocked ticket before draining later entries. Another process changing originals causes the operation to stop.
+The queue serially prepares changes against current target branches and reruns setup/checks on combined code. If targets advanced, another fresh semantic review checks the combined result. Combined review notes stop the queue at `awaiting_combined_approval`: inspect their dispositions, then approve the same ticket with `--accept-risk` and drain again. That acknowledgement reuses the reviewed trees and review receipt; changed targets require a new review. Combined-review rework or rejection requires retrying the ticket with feedback. Other integration failures stop the queue; resolve/retry/reject the blocked ticket before draining later entries. Another process changing originals causes the operation to stop.
 
 **Multi-repo merging is coordinated, not atomic.** Git has no distributed transaction across repositories. Every completed fast-forward is journaled; `partial_merge` requires manual recovery. The factory never deploys production services.
 
@@ -179,15 +195,15 @@ python3 -m factory improve --title 'Add a contract gate' --detail 'Describe the 
 python3 -m factory resolve IMPROVEMENT_ID --resolution 'Added and verified the regression gate'
 ```
 
-Recovery reconciles orphaned ticket/run states. Retry starts a fresh bounded run against current bases, preserving previous evidence/branches; it does not silently resume an ambiguous merge. Cleanup removes only clean worktrees and retains commits, branches and evidence. Do not delete state before cleaning its worktrees.
+Recovery reconciles orphaned ticket/run states. Retry starts a fresh bounded run against current bases, preserving previous evidence/branches and review feedback. Unresolved rework requires fresh reviewer evidence; prior accepted risks and follow-ups retain their acknowledgement requirement against the new candidate. A retry does not resume an unfinished merge. Cleanup removes only clean worktrees and retains commits, branches and evidence. Do not delete state before cleaning its worktrees.
 
 Failures, escalations and rejections create local improvement records. Turn recurring corrections into deterministic tests, native hooks, or reviewed local instructions; resolve the record with the concrete change. The factory never silently edits its own policies.
 
-Metrics track outcomes, rework, elapsed/check/agent time, token usage and reported provider cost. Missing cost data remains unknown; totals are labelled reported cost, not a fabricated estimate. All raw provider output remains local.
+Metrics track outcomes, rework, elapsed/check/agent time and token usage. `reported_cost_subtotal_usd` is the subtotal of amounts reported by native tools, **not the total run cost when any session is unknown, and not actual billed cost**. Reports show sessions with/without cost and the roles/providers with unknown costs; `cost_complete` is true only when every session reports a cost. No unknown cost is estimated as zero. Agent seconds are summed session durations, not total workflow wall time. Raw provider output remains local.
 
 ## Configuration and privacy
 
-Default state is `.factory/` under the source checkout. `--state-dir` can select another directory **outside all target repos**. Registry commands, SQLite ledger, local instructions, tickets, run evidence, native hook configs and metrics live there. Default `.factory/` state is Git-ignored, as are demo output, credentials and generated artifacts. Keep custom state outside versioned source or add an appropriate local ignore rule.
+Default state is `.factory/` under the source checkout. `--state-dir` can select another directory **outside all target repos**. Registry commands, SQLite ledger, local instructions, tickets, run evidence and metrics live there. Native build, inspection and integration workspaces are created in a private runtime directory outside the factory's instruction ancestry. Each gets a boundary document containing only the selected repo instructions and configured commands. The controller records workspace paths in the run manifest; it refuses runtime roots inside the factory/target repos or beneath unrelated ancestor instruction files. Global native user/organization policy remains active. `workspace_root` can select a suitable external runtime location owned by the current user with private permissions (0700). The default is a randomly created private temporary directory, recorded in local state; use a persistent external location for long-lived pending runs, since operating systems may clean temporary files. The controller rejects session edits to boundary instructions or native policy files and root-level shadow modules. Default `.factory/` state is Git-ignored, as are demo output, credentials and generated artifacts. Keep custom state outside versioned source or add an appropriate local ignore rule.
 
 Read commands such as `board` and `metrics` work while the supervisor runs. Mutations use a controller lock; SQLite records ticket transitions transactionally. The lock coordinates this state directory, not unrelated editors or other factory installations.
 

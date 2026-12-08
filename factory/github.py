@@ -45,6 +45,7 @@ def publish(factory, run_id, mappings, dry_run=False):
     run = factory.load_run(run_id)
     if run['status'] != 'awaiting_approval' or digest(factory.config()) != run['config_hash']:
         raise FactoryError('Only a currently checked run awaiting approval may publish a PR')
+    factory.verify_release_contract(run)
     factory.verify_candidates(run)
     if set(mappings) != set(run['repos']):
         raise FactoryError('Provide an explicit NAME=owner/repo mapping for every selected repo')

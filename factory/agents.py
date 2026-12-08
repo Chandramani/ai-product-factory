@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 
-class FactoryError(RuntimeError):
-    pass
+from .errors import FactoryError
+from .verification import DISPOSITIONS
 
 
 _process_lock = threading.RLock()
@@ -83,16 +83,21 @@ REVIEW = {
         }},
         "blocking_findings": {"type": "array", "items": {"type": "string"}},
         "notes": {"type": "array", "items": {"type": "string"}},
+        "rework_checks": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"note": {"type": "string", "minLength": 1}, "resolved": {"type": "boolean"},
+                           "evidence": {"type": "string", "minLength": 1}},
+            "required": ["note", "resolved", "evidence"]}},
     },
-    "required": ["verdict", "criteria", "blocking_findings", "notes"],
+    "required": ["verdict", "criteria", "blocking_findings", "notes", "rework_checks"],
 }
 
 
 APPROVAL = {
     'type': 'object', 'additionalProperties': False,
     'properties': {'decision': {'type': 'string', 'enum': ['MERGE', 'HUMAN', 'REJECT']},
-                   'reason': {'type': 'string'}},
-    'required': ['decision', 'reason'],
+                   'reason': {'type': 'string'}, 'note_dispositions': DISPOSITIONS},
+    'required': ['decision', 'reason', 'note_dispositions'],
 }
 
 
@@ -100,7 +105,7 @@ def aggregate_metrics(directory):
     sessions = []
     directory = Path(directory)
     files = set(directory.glob('*.metrics.json'))
-    for pattern in ('planning/*.metrics.json', 'attempt-*/*.metrics.json', 'integration-*/review/*.metrics.json'):
+    for pattern in ('planning/*.metrics.json', 'test-planning/*.metrics.json', 'attempt-*/*.metrics.json', 'integration-*/review/*.metrics.json'):
         files.update(directory.glob(pattern))
     for file in sorted(files):
         try:
@@ -111,8 +116,11 @@ def aggregate_metrics(directory):
     return {'sessions': len(sessions), 'agent_seconds': round(sum(s.get('seconds', 0) for s in sessions), 3),
             'input_tokens': sum(s.get('input_tokens', 0) for s in sessions),
             'output_tokens': sum(s.get('output_tokens', 0) for s in sessions),
-            'cost_usd': round(sum(known_costs), 6) if known_costs else None,
-            'cost_complete': bool(sessions) and len(known_costs) == len(sessions)}
+            'reported_cost_subtotal_usd': round(sum(known_costs), 6) if known_costs else None,
+            'cost_complete': bool(sessions) and len(known_costs) == len(sessions),
+            'sessions_with_cost': len(known_costs), 'sessions_without_cost': len(sessions) - len(known_costs),
+            'unknown_cost_sessions': [{'role': s.get('role', 'unknown'), 'provider': s.get('provider', 'unknown')} for s in sessions if s.get('cost_usd') is None],
+            'cost_label': 'Provider-reported subtotal; incomplete when sessions have unknown cost; not an actual bill'}
 
 
 class CLIBackend:
@@ -131,7 +139,7 @@ class CLIBackend:
             with tempfile.TemporaryDirectory(prefix="factory-schema-") as td:
                 result = artifacts / f"{role}.result.txt"
                 argv = ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--color", "never",
-                        "--sandbox", "workspace-write" if role == "builder" else "read-only",
+                        "--sandbox", "workspace-write" if role in ("builder", "tester") else "read-only",
                         "--output-last-message", str(result)]
                 if schema:
                     path = Path(td) / "schema.json"
@@ -140,16 +148,16 @@ class CLIBackend:
                 code, out, err = process(argv + ["-"], cwd, self.timeout, prompt)
                 answer = result.read_text() if result.exists() else ""
         else:
-            tools = ("Read,Glob,Grep,Edit,Write,Bash,Agent" if role == "builder" else
-                     "Read,Glob,Grep,Bash" if role == "reviewer" else "Read,Glob,Grep")
+            tools = ("Read,Glob,Grep,Edit,Write,Bash,Agent" if role in ("builder", "tester") else
+                     "Read,Glob,Grep,Bash" if role in ("reviewer", "test_planner") else "Read,Glob,Grep")
             argv = ["claude", "-p", "--output-format", "json", "--no-session-persistence",
                     "--tools", tools, "--allowedTools", tools.replace(',Bash', ''),
-                    "--permission-mode", getattr(self, 'permission_mode', 'auto' if role in ('builder', 'reviewer') else 'dontAsk'),
+                    "--permission-mode", getattr(self, 'permission_mode', 'auto' if role in ('builder', 'tester', 'test_planner', 'reviewer') else 'dontAsk'),
                     "--permission-prompts", "none",
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                     "--setting-sources", ""]
             hook_config = artifacts / 'hook-config.json'
-            if role == 'builder' and hook_config.exists():
+            if role in ('builder', 'tester') and hook_config.exists():
                 from .hooks import settings
                 argv += ['--settings', json.dumps(settings(min(self.timeout, 300)))]
             if getattr(self, 'budget_usd', None):
@@ -164,7 +172,7 @@ class CLIBackend:
                 answer = json.dumps(envelope["structured_output"]) if schema else envelope.get("result", "")
             except (ValueError, KeyError, TypeError):
                 answer = ""
-        if role == 'builder' and (artifacts / 'hook-config.json').exists():
+        if role in ('builder', 'tester') and (artifacts / 'hook-config.json').exists():
             hook_data = json.loads((artifacts / 'hook-config.json').read_text())
             if any(r.get('edit_checks') for r in hook_data['repos'].values()):
                 receipts = []
@@ -217,6 +225,8 @@ def validate(value, schema):
     types = {"object": dict, "array": list, "string": str, "boolean": bool}
     if not isinstance(value, types[kind]):
         raise ValueError(f"Expected {kind}")
+    if kind == "string" and len(value.strip()) < schema.get("minLength", 0):
+        raise ValueError("Required text must not be empty")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError("Unexpected enum value")
     if kind == "object":

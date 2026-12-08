@@ -4,7 +4,7 @@ Verified locally on 8 December 2026 with Python 3.14, Git, installed Codex and C
 
 ## Automated suite
 
-47 standard-library unittest tests exercise real temporary Git repositories, worktrees and subprocess checks. Coding responses are supplied by a clearly labelled scripted backend for repeatability. External GitHub calls are mocked so tests cannot publish project data.
+74 standard-library unittest tests exercise real temporary Git repositories, worktrees and subprocess checks. Coding responses are supplied by a clearly labelled scripted backend for repeatability. External GitHub calls are mocked so tests cannot publish project data.
 
 Coverage includes:
 
@@ -42,3 +42,15 @@ The native Codex review workflow inspected the factory changes. It found two del
 ## Limits of the evidence
 
 The suite does not prove arbitrary project compatibility, complete semantic correctness, or distributed atomicity. Real GitHub issue/PR/evidence APIs are integration-tested with controlled responses; validation did not create external issues, PRs, releases or comments. Private work environments still need their own baseline verification and project-specific behavior/visual gates. Provider-reported costs are not a claim about account billing. Codex native hooks require normal trust review when configured.
+
+## Version 0.3 verification updates
+
+The expanded suite has 74 tests. New regression checks cover missing/mismatched note dispositions; durable follow-ups; explicit rework resolution by a later reviewer; test-planning criterion coverage; actual test authoring; blocked production edits by a test author; external eval failures; empty test collections; instruction ancestry isolation; partial-cost labels; historical release rejection; combined-review acknowledgements bound to the exact review and merged tree; queue re-approval without rebuilding; acknowledgement retention across rework; ignored production-file edits; deleted or unreported tests; dependency changes claiming documentation-only status; root-level shadow modules; repository instruction mutation; private runtime-root permissions; cleanup through path aliases; preservation of independent tests across builder retries; and rework evidence across whole-ticket retries; and concrete combined-review failure feedback.
+
+A new native end-to-end run used six distinct Claude Code sessions: specification, independent test planning, implementation, independent test authoring, review, and approval. The disposable target was a pytest project with its own project instructions. The test author added meaningful regression/boundary tests; the reviewer also checked tests against deliberately broken copies. Three advisory notes received explicit dispositions, including a durable follow-up. The external eval and fresh inspection passed, followed by an explicitly acknowledged disposable local merge. Its native workspaces were outside the factory instruction tree. All six sessions reported costs; the result was labelled as provider-reported cost rather than actual billing.
+
+A second disposable six-session run exercised controller scope guards after the initial source-review fixes. It again passed authored pytest tests, the external eval, fresh inspection, five explicit note dispositions and an acknowledged local merge. The final cleanup fix also removed its registered worktrees successfully.
+
+An existing personal project's acceptance probe was registered in local configuration as an external eval gate and passed alongside its full test suite. Its application candidate was not merged or pushed. Project-specific configuration, probes, identifiers and run evidence are excluded from this repository.
+
+The README diagram is a project-owned SVG with a rendered PNG. It describes the six independent sessions, release gates and local-state boundaries; it contains no project-specific data. Regenerate the vector with `python3 scripts/render_architecture.py`.

@@ -12,7 +12,7 @@ from .core import Factory, ROOT, git, lock, read, write
 from .ledger import Ledger
 from .supervisor import Supervisor
 
-ROLES = ('planner', 'builder', 'reviewer', 'approver')
+ROLES = ('planner', 'test_planner', 'builder', 'tester', 'reviewer', 'approver')
 
 
 def parser():
@@ -29,7 +29,7 @@ def parser():
     providers = sub.add_parser('providers', help='One default tool, optional role overrides; all sessions are fresh')
     providers.add_argument('--all', choices=['codex', 'claude'])
     for role in ROLES:
-        providers.add_argument('--' + role, choices=['codex', 'claude'])
+        providers.add_argument('--' + role.replace('_', '-'), dest=role, choices=['codex', 'claude'])
     doctor = sub.add_parser('doctor'); doctor.add_argument('--repos', nargs='+')
     run = sub.add_parser('run'); run.add_argument('--ticket', type=Path, required=True)
     run.add_argument('--repos', nargs='+', required=True); run.add_argument('--auto-merge', action='store_true')
@@ -107,7 +107,7 @@ def execute(f, args):
         run = f.load_run(args.run_id); print((f.state / 'runs' / run['id'] / 'report.md').read_text())
     elif command == 'hooks':
         run = f.load_run(args.run_id)
-        workspace = f.state / 'runs' / run['id'] / 'workspace'
+        workspace = Path(run.get('workspace', f.state / 'runs' / run['id'] / 'workspace'))
         print(f'Native Codex hooks: {workspace / ".codex/hooks.json"}\nOpen Codex in {workspace}, run /hooks, inspect and trust the factory definitions, then retry the ticket. No trust bypass is used.')
     elif command == 'cleanup': output(f.cleanup(args.run_id))
     elif command == 'merge': output(f.merge(args.run_id, args.accept_risk))

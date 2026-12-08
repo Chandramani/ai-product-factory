@@ -52,7 +52,7 @@ class DeliveryTests(unittest.TestCase):
         done=self.supervisor().dispatch(2)
         self.assertEqual(len(done),1)
         self.assertEqual(Ledger(self.f.state).get(child['id'])['status'],'ready')
-        self.supervisor().approve(parent['id']); self.supervisor().drain()
+        self.supervisor().approve(parent['id'],True); self.supervisor().drain()
         self.assertEqual(len(self.supervisor().dispatch(2)),1)
         self.assertEqual(Ledger(self.f.state).get(child['id'])['status'],'awaiting_approval')
 
@@ -189,7 +189,7 @@ class DeliveryTests(unittest.TestCase):
         parent=self.add();child=self.add(('web',),(parent['id'],))
         self.supervisor().dispatch()
         run_id=Ledger(self.f.state).get(parent['id'])['run_id']
-        self.f.merge(run_id)
+        self.f.merge(run_id,accept_risk=True)
         self.assertEqual(Ledger(self.f.state).get(parent['id'])['status'],'merged')
         self.assertEqual(len(self.supervisor().dispatch()),1)
         self.assertEqual(Ledger(self.f.state).get(child['id'])['status'],'awaiting_approval')
@@ -226,7 +226,7 @@ class DeliveryTests(unittest.TestCase):
     def test_independent_inspector_has_a_distinct_checkout(self):
         ticket=self.add();self.supervisor().dispatch()
         run=self.f.load_run(Ledger(self.f.state).get(ticket['id'])['run_id'])
-        paths=list((self.f.state/'runs'/run['id']).glob('attempt-*/inspection/api'))
+        paths=[Path(p['api']) for p in run['inspection_workspaces'].values()]
         self.assertEqual(len(paths),1)
         self.assertNotEqual(paths[0],Path(run['repos']['api']['worktree']))
         self.assertTrue(run['inspection_checks'])
@@ -235,10 +235,10 @@ class DeliveryTests(unittest.TestCase):
         metrics=self.root/'metrics';metrics.mkdir()
         write(metrics/'builder.metrics.json',{'seconds':2,'input_tokens':100,'output_tokens':10,'cost_usd':None})
         result=aggregate_metrics(metrics)
-        self.assertIsNone(result['cost_usd']);self.assertFalse(result['cost_complete'])
+        self.assertIsNone(result['reported_cost_subtotal_usd']);self.assertFalse(result['cost_complete'])
         write(metrics/'reviewer.metrics.json',{'seconds':1,'input_tokens':20,'output_tokens':5,'cost_usd':0.1})
         result=aggregate_metrics(metrics)
-        self.assertEqual(result['cost_usd'],0.1);self.assertFalse(result['cost_complete'])
+        self.assertEqual(result['reported_cost_subtotal_usd'],0.1);self.assertFalse(result['cost_complete'])
         self.assertEqual(result['input_tokens'],120)
 
     def test_integration_rechecks_inspection_only_probes(self):
@@ -251,7 +251,7 @@ class DeliveryTests(unittest.TestCase):
         self.commit(self.root/'api','Concurrent regression')
         head=git(self.root/'api','rev-parse','HEAD')
         with self.assertRaisesRegex(FactoryError,'Combined-code checks failed'):
-            self.f.merge(run_id)
+            self.f.merge(run_id,accept_risk=True)
         self.assertEqual(git(self.root/'api','rev-parse','HEAD'),head)
 
     def test_retry_clears_active_run_before_crash_recovery(self):
@@ -274,7 +274,7 @@ class DeliveryTests(unittest.TestCase):
         self.add_repo('web')
         first=self.add(('api',));second=self.add(('web',))
         self.supervisor().dispatch(2)
-        self.supervisor().approve(first['id']);self.supervisor().approve(second['id'])
+        self.supervisor().approve(first['id'],True);self.supervisor().approve(second['id'],True)
         api=self.root/'api'
         (api/'tests/test_regression.py').write_text('import unittest\nclass Fail(unittest.TestCase):\n def test_fail(self):self.fail("regression")\n')
         self.commit(api,'New regression')
@@ -296,7 +296,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.f.provider(cfg,'planner'),'claude')
         self.assertEqual(self.f.provider(cfg,'builder'),'codex')
         cfg['providers']={}
-        for role in ('planner','builder','reviewer','approver'):self.assertEqual(self.f.provider(cfg,role),'claude')
+        for role in ('planner','test_planner','builder','tester','reviewer','approver'):self.assertEqual(self.f.provider(cfg,role),'claude')
 
     def test_onboarding_proposal_never_changes_target_files(self):
         repo=self.root/'api';(repo/'package.json').write_text(json.dumps({'scripts':{'test':'vitest','typecheck':'tsc --noEmit'}}))

@@ -153,7 +153,10 @@ class Ledger:
     def improve(self, title, detail, source=None):
         improvement_id = 'I-' + uuid.uuid4().hex[:10]
         with self.connect() as db:
-            db.execute('INSERT OR IGNORE INTO improvements VALUES(?,?,?,?,?,?,?)',
+            existing = db.execute('SELECT id FROM improvements WHERE source=?', (source,)).fetchone() if source else None
+            if existing:
+                return existing['id']
+            db.execute('INSERT INTO improvements VALUES(?,?,?,?,?,?,?)',
                        (improvement_id, source, title, detail, 'open', None, time.time()))
         return improvement_id
 
@@ -176,14 +179,22 @@ class Ledger:
     def metrics(self):
         with self.connect() as db:
             runs = [json.loads(r['record']) for r in db.execute('SELECT record FROM runs')]
+        from .agents import aggregate_metrics
+        for record in runs:
+            directory = self.state / 'runs' / record['id']
+            if directory.exists():
+                record['metrics'] = aggregate_metrics(directory)
         statuses = {}
         for r in runs:
             statuses[r['status']] = statuses.get(r['status'], 0) + 1
-        costs = [r['metrics']['cost_usd'] for r in runs if r.get('metrics', {}).get('cost_usd') is not None]
+        costs = [r['metrics'].get('reported_cost_subtotal_usd', r['metrics'].get('cost_usd')) for r in runs if r.get('metrics', {}).get('reported_cost_subtotal_usd', r.get('metrics', {}).get('cost_usd')) is not None]
         return {'runs': len(runs), 'statuses': statuses,
                 'reworked_runs': sum(r.get('attempt', 0) > 1 for r in runs),
                 'check_seconds': round(sum(c.get('seconds', 0) for r in runs for c in r.get('checks', [])), 3),
-                'reported_cost_usd': round(sum(costs), 6), 'runs_with_reported_cost': len(costs),
+                'reported_cost_subtotal_usd': round(sum(costs), 6) if costs else None, 'runs_with_reported_cost': len(costs),
+                'cost_complete': bool(runs) and all(r.get('metrics', {}).get('cost_complete', False) for r in runs),
+                'sessions_with_unknown_cost': sum(r.get('metrics', {}).get('sessions_without_cost', 0) for r in runs),
+                'cost_label': 'Provider-reported subtotal, not actual billed cost; missing session costs remain unknown',
                 'input_tokens': sum(r.get('metrics', {}).get('input_tokens', 0) for r in runs),
                 'output_tokens': sum(r.get('metrics', {}).get('output_tokens', 0) for r in runs),
                 'elapsed_seconds': round(sum(r.get('elapsed_seconds', 0) for r in runs), 3)}
