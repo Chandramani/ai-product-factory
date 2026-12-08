@@ -1,0 +1,21 @@
+.factory/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+.factory-demo/
+
+# Local credentials and generated artifacts must never be published.
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+*.log
+*.sqlite
+*.sqlite3
+.DS_Store
+output/

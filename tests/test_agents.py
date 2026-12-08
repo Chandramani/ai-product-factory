@@ -1,0 +1,44 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from factory.agents import CLIBackend, FactoryError, PLAN, process
+
+PLAN_VALUE = {'summary':'Small change','criteria':['Works'],'risks':[],'needs_clarification':False}
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name)
+    def test_codex_schema_and_read_only_flags(self):
+        def fake(argv, cwd, timeout, stdin):
+            self.assertIn('read-only', argv)
+            self.assertIn('--skip-git-repo-check', argv)
+            self.assertIn('--output-schema', argv)
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', argv)
+            Path(argv[argv.index('--output-last-message')+1]).write_text(json.dumps(PLAN_VALUE))
+            return 0, 'events', ''
+        with patch('factory.agents.process', side_effect=fake):
+            value = CLIBackend('codex').run('planner','Plan',self.path,self.path/'logs',PLAN)
+        self.assertEqual(value, PLAN_VALUE)
+    def test_claude_no_shell_and_separate_structured_output(self):
+        def fake(argv, cwd, timeout, stdin):
+            self.assertEqual(argv[argv.index('--permission-mode')+1], 'dontAsk')
+            self.assertNotIn('Bash', argv[argv.index('--tools')+1])
+            self.assertNotIn('Edit', argv[argv.index('--tools')+1])
+            return 0, json.dumps({'structured_output':PLAN_VALUE}), ''
+        with patch('factory.agents.process', side_effect=fake):
+            self.assertEqual(CLIBackend('claude').run('planner','Plan',self.path,self.path/'logs',PLAN), PLAN_VALUE)
+    def test_cli_error_is_not_a_successful_answer(self):
+        with patch('factory.agents.process', return_value=(0,json.dumps({'is_error':True,'result':'failure'}),'diagnostic')):
+            with self.assertRaises(FactoryError):
+                CLIBackend('claude').run('builder','Build',self.path,self.path/'logs')
+        self.assertEqual((self.path/'logs/builder.stderr.txt').read_text(), 'diagnostic')
+    def test_timeout_stops_process(self):
+        with self.assertRaisesRegex(FactoryError, 'exceeded'):
+            process([sys.executable,'-c','import time; time.sleep(10)'],self.path,timeout=0.05)
+
+if __name__ == '__main__': unittest.main()
