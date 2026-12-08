@@ -1,6 +1,6 @@
 {
   "name": "factory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local tickets, isolated coding sessions, independent evidence, and a verified merge queue",
   "author": {"name": "Chandramani"},
   "license": "MIT"

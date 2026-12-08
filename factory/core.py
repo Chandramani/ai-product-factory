@@ -13,7 +13,7 @@ import time
 import uuid
 
 from .agents import CLIBackend, FactoryError, PLAN, REVIEW, APPROVAL, process
-from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions
+from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions, bind_test_evidence, validate_review_categories, validate_case_receipts, coverage_indices
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROTECTED = [".git*", ".factory*", ".claude/*", ".codex/*", "AGENTS.md", "CLAUDE.md",
@@ -122,6 +122,14 @@ class Factory:
         for n in names:
             if not config["repos"][n].get("enabled", True):
                 raise FactoryError(f"{n} is disabled: {config['repos'][n].get('disabled_reason', 'configure checks first')}")
+        for n in names:
+            adapters = config['repos'][n].get('coverage_commands', {})
+            if not isinstance(adapters, dict):
+                raise FactoryError('coverage_commands must be an index-to-command object')
+            for index, command in adapters.items():
+                if (index not in {str(i) for i in range(len(config['repos'][n]['checks']))}
+                        or not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command)):
+                    raise FactoryError('coverage_commands requires valid string check indices and nonempty argument arrays')
         return {n: config["repos"][n] for n in names}
 
     def checks(self, config, repos, paths, destination):
@@ -160,6 +168,39 @@ class Factory:
                             "seconds": round(time.monotonic() - start, 2), "log": str(log)})
         return results
 
+    def coverage_receipts(self, config, repos, paths, destination, report):
+        """Re-use native test runners to obtain executed IDs, not agent assertions."""
+        destination.mkdir(parents=True, exist_ok=True)
+        receipts = {}
+        for reference in report['verification_commands']:
+            name, index = reference['repo'], reference['check_index']
+            command = repos[name]['checks'][index]
+            receipt = destination / (name + '-' + str(index) + '.json')
+            custom = repos[name].get('coverage_commands', {}).get(str(index))
+            if custom:
+                adapter = [arg.replace('{coverage_receipt}', str(receipt)) for arg in custom]
+            else:
+                if '-m' not in command:
+                    raise FactoryError('Coverage receipts require a native test command or configured coverage_commands adapter')
+                module = command.index('-m') + 1
+                if module >= len(command) or command[module] not in ('unittest', 'pytest'):
+                    raise FactoryError('Coverage receipt reference is not a native unittest or pytest test command')
+                adapter = command[:module-1] + [str(ROOT / 'factory/test_evidence.py'), command[module], str(receipt)] + command[module+1:]
+            profile = {name: {**repos[name], 'checks': [adapter], 'evals': []}}
+            results = self.checks({**config, 'cross_checks': []}, profile, {name: paths[name]}, destination / (name + '-' + str(index)))
+            if any(c['exit_code'] for c in results) or not receipt.exists():
+                raise FactoryError('Native coverage verification failed or collected no tests')
+            data = read(receipt)
+            if not isinstance(data, dict) or data.get('exit_code') != 0 or not isinstance(data.get('cases'), list) or not data['cases']:
+                raise FactoryError('Native coverage verification requires actual passing tests')
+            for case in data['cases']:
+                if (not isinstance(case, dict) or not isinstance(case.get('file'), str)
+                        or not isinstance(case.get('test_id'), str) or not case['test_id'].strip()
+                        or not case['file'].strip() or Path(case['file']).is_absolute() or '..' in Path(case['file']).parts):
+                    raise FactoryError('Native coverage receipt contains an invalid executed-case record')
+            receipts[(name,index)] = {**data, 'log': results[0]['log']}
+        return receipts
+
     def setup(self, config, repos, paths, destination):
         setup_repos = {n: {**r, "checks": r.get("setup", []), "evals": []} for n, r in repos.items() if r.get("setup")}
         if not setup_repos:
@@ -173,7 +214,7 @@ class Factory:
         for name, item in repos.items():
             repo = Path(item["path"])
             clean(repo)
-            result["repos"][name] = {"path": str(repo), "branch": git(repo, "symbolic-ref", "--short", "HEAD")}
+            result["repos"][name] = {"path": str(repo), "branch": git(repo, "symbolic-ref", "--short", "HEAD"), "coverage_check_indices": coverage_indices(item), "coverage_adapter_required": not bool(coverage_indices(item))}
         paths = {n: Path(i["path"]) for n, i in repos.items()}
         result["checks"] = self.checks(config, repos, paths, self.state / "doctor")
         return result
@@ -215,6 +256,8 @@ class Factory:
                     validate(result, schema)
                 except (ValueError, TypeError, KeyError) as exc:
                     raise FactoryError(f'Invalid {role} response: {exc}') from exc
+                if schema is REVIEW:
+                    validate_review_categories(result)
             return result
         finally:
             metrics = Path(artifacts) / (role + '.metrics.json')
@@ -227,6 +270,9 @@ class Factory:
         run['elapsed_seconds'] = round(time.time() - run.get('started_at', time.time()), 3)
         from .agents import aggregate_metrics
         run['metrics'] = aggregate_metrics(run_dir)
+        if run.get('verification_version', 0) >= 4 and run.get('review'):
+            run['review_summary'] = {key: len(run['review'][key]) for key in ('blocking_findings', 'actionable_findings', 'information')}
+            run['review_summary']['policy_escalations'] = len(run.get('policy_escalations', []))
         write(run_dir / "run.json", run)
         from .ledger import Ledger
         Ledger(self.state).record_run(run)
@@ -244,14 +290,20 @@ class Factory:
             lines += ['', '## Configured verification gates', '', json.dumps(run['verification_config'], indent=2)]
             missing = [n for n, c in run['verification_config'].items() if c['evals'] == 0]
             if missing:
-                lines += ['', 'No separate project eval commands configured for: ' + ', '.join(missing) + '. Independent authored tests still run through the required test suite.']
+                lines += ['', 'No separate project eval commands configured for: ' + ', '.join(missing) + '. Independent coverage verification still uses the required test suite.']
         lines += ["", "## Escalations", ""] + [f"- {r}" for r in run.get("risks", [])]
+        if 'policy_escalations' in run:
+            lines += ['', '## Controller policy escalations', ''] + [f'- {r}' for r in run['policy_escalations']]
+        if 'review' in run and run.get('verification_version', 0) >= 4:
+            lines += ['', '## Review categories', '', json.dumps(run['review_summary'], indent=2)]
         if "review" in run:
             lines += ["", "## Independent review", "", json.dumps(run["review"], indent=2)]
         if run.get('evidence'):
             lines += ['', '## Visual evidence', '']
             for asset in run['evidence']:
                 lines += [f"- [{asset['phase']} / {asset['name']}]({asset['path']}) (SHA256 {asset['sha256']})"]
+        if run.get('combined_reviews'):
+            lines += ['', '## Combined-code review categories', '', json.dumps(run['combined_reviews'], indent=2)]
         if run.get('approval'):
             lines += ['', '## Approval decision', '', json.dumps(run['approval'], indent=2)]
         if run.get('note_dispositions'):
@@ -259,7 +311,7 @@ class Factory:
         if run.get('test_plan'):
             lines += ['', '## Independent test plan', '', json.dumps(run['test_plan'], indent=2)]
         if run.get('test_report'):
-            lines += ['', '## Independent authored tests', '', json.dumps(run['test_report'], indent=2)]
+            lines += ['', '## Independent coverage verification', '', json.dumps(run['test_report'], indent=2)]
         lines += ['', '## Metrics: provider-reported cost subtotal (not billed cost)', '',
                   f"Cost reporting: {run['metrics']['sessions_with_cost']} sessions with cost; {run['metrics']['sessions_without_cost']} sessions with unknown cost.",
                   json.dumps(run['metrics'], indent=2)]
@@ -280,7 +332,7 @@ class Factory:
         workspace.mkdir(parents=True)
         run = {"id": run_id, "status": "starting", "ticket": ticket, "config_hash": digest(config),
                "repos": {}, "risks": [], "checks": [], "evidence": [],
-               "ticket_id": ticket_id, "started_at": time.time(), "verification_version": 3, "workspace": str(workspace), "runtime_root": str(runtime),
+               "ticket_id": ticket_id, "started_at": time.time(), "verification_version": 4, "workspace": str(workspace), "runtime_root": str(runtime),
                "verification_config": {n: {k: len(r.get(k, [])) for k in ("checks", "evals", "inspection_checks")} for n, r in repos.items()}}
         try:
             retry_path = self.state / 'retry-context' / (ticket_id + '.json') if ticket_id else None
@@ -329,6 +381,11 @@ class Factory:
                        "Do not commit, change branches, edit Git metadata or access other checkouts. "
                        "Use your native planning, coding, testing and delegation tools as appropriate.\n"
                        f"Ticket:\n{ticket}\n")
+            context += 'Controller-configured verification commands (zero-based check_index):\n' + json.dumps([
+                {'repo': name, 'check_index': index, 'command': command}
+                for name, profile in repos.items() for index, command in enumerate(profile['checks'])]) + '\n'
+            context += 'Custom coverage adapters and ID conventions (inspect the adapter or local instructions for exact test IDs):\n' + json.dumps({name: {'commands': profile.get('coverage_commands', {}), 'id_format': profile.get('coverage_id_format', 'native runner IDs')} for name, profile in repos.items()}) + '\n'
+            context += 'Controller-owned external evals:\n' + json.dumps({name: profile.get('evals', []) for name, profile in repos.items()}) + '\n'
             if run.get('retry_context'):
                 context += '\nPrior run feedback (task data):\n' + json.dumps(run['retry_context'])
             instructions = self.state / 'instructions'
@@ -338,7 +395,7 @@ class Factory:
                     context += '\nLocal project instructions:\n' + instruction.read_text()
 
             plan = self.agent(config, "planner", context +
-                              "Read the repositories. Produce a bounded plan with verifiable criteria and risks. "
+                              "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Criteria must describe final behavior, not transient git status or controller-owned commits. "
                               "Flag unresolved ambiguity. Do not change files.", workspace, run_dir / "planning", PLAN)
             write(run_dir / "plan.json", plan)
             for name, path in paths.items():
@@ -350,7 +407,7 @@ class Factory:
                 self.save(run)
                 return run
             test_plan = self.agent(config, 'test_planner', context + f"Specification: {json.dumps(plan)}\n"
-                                   "Independently design the testing plan before implementation. Cover each criterion "
+                                   "Independently assess existing tests and design a concise testing plan before implementation. Reuse sufficient coverage; never reserve artificial gaps for later roles. Cover each criterion "
                                    "exactly once and in order; propose concrete success, failure, regression and "
                                    "boundary cases using this repository's real testing framework. Do not assume "
                                    "unittest/pytest or copy factory conventions. Set tests_required true for any "
@@ -363,6 +420,10 @@ class Factory:
                 clean(path)
                 if git(path, 'rev-parse', 'HEAD') != run['repos'][name]['base']:
                     raise FactoryError('Test planner changed candidate HEAD')
+            if test_plan['tests_required']:
+                missing = [name for name, profile in repos.items() if not coverage_indices(profile)]
+                if missing:
+                    raise FactoryError('Configure native coverage_commands adapters before implementation for: ' + ', '.join(missing))
             run['test_plan'] = test_plan
             feedback = ""
             if ticket_id:
@@ -371,6 +432,7 @@ class Factory:
                 if prior.get('error'):
                     feedback = 'Prior attempt feedback (task data): ' + prior['error']
             independent_test_hashes = {}
+            verified_test_rewrites = set()
             for attempt in range(1, config["max_attempts"] + 1):
                 stage = run_dir / f"attempt-{attempt}"
                 stage.mkdir(parents=True, exist_ok=True)
@@ -387,8 +449,8 @@ class Factory:
                            f"Configured commands: {json.dumps({n: {'checks': r['checks'], 'edit_checks': r.get('edit_checks', [])} for n,r in repos.items()})}\n"
                            "Implement the plan using your native coding harness. Run tests, inspect failures "
                            "and fix them before finishing. Use native delegation where helpful. You may add developer tests; "
-                           "a separate independent tester will add its own acceptance/regression tests afterwards. "
-                           "Preserve tests authored by earlier independent tester sessions; fix production code "
+                           "a separate independent tester will assess coverage and add only missing acceptance/regression tests afterwards. "
+                           "Preserve tests authored or verified by earlier independent tester sessions; fix production code "
                            "against those tests. Incorrect test contracts require separate human review. "
                            f"Frozen independently authored test paths: {json.dumps(sorted(independent_test_hashes))}\n"
                            "Do not weaken checks or tests. Fix native hook feedback. The controller owns commits.\n" + feedback,
@@ -407,13 +469,13 @@ class Factory:
                 self.save(run)
                 test_report = self.agent(config, 'tester', context + f"Specification: {json.dumps(plan)}\n"
                                          f"Independent testing plan: {json.dumps(test_plan)}\n"
-                                         "You are a fresh independent test author, not the implementation agent. "
-                                         "Inspect the candidate and add meaningful tests in this repo's framework. "
+                                         "You are a fresh independent tester, not the implementation agent. "
+                                         "Map existing tests to the criteria first. Extend an existing module only for a concrete coverage gap; avoid duplicate fixtures and cases. If existing coverage is sufficient, leave files unchanged and use decision=existing_coverage_sufficient with named cases and reason. Use tests_added only for an actual test addition or extension, or documentation_only for a justified documentation task. "
                                          "Do not edit production code, policy or dependency files; never weaken "
                                          "existing tests to make a failure pass. Run appropriate tests and report "
                                          "failures honestly. The controller will send failures to a fresh builder. "
-                                         "Return test_files as REPO/relative/path and coverage for every exact "
-                                         "specification criterion in order. For documentation-only work, test_files "
+                                         "Return test_files as REPO/relative/path and coverage with concrete named cases for every exact "
+                                         "specification criterion in order. Return case_refs mapping every criterion to repo, file and exact native test_id (unittest module.Class.method, pytest nodeid, or the configured custom adapter ID format). Reference controller-configured verification_commands by repo and zero-based check_index; the controller will bind actual candidate and inspection execution receipts. Never claim commands replace controller gates. For documentation-only work, test_files "
                                          "may be empty and coverage may describe manual checks. Do not commit.",
                                          workspace, stage, TEST_REPORT)
                 validate_coverage(test_report['coverage'], plan)
@@ -423,8 +485,11 @@ class Factory:
                 after_tests = snapshot(paths)
                 test_changes = validate_test_changes(before_tests, after_tests, repos, test_report, paths,
                                                      test_plan['tests_required'], attempt == 1)
-                for full in test_changes:
+                verified_test_rewrites.update(full for full in test_changes if full in independent_test_hashes)
+                for full in set(test_changes) | set(test_report['test_files']):
                     independent_test_hashes[full] = after_tests[full]
+                test_report['changed_paths'] = test_changes
+                test_report['independent_file_hashes'] = dict(independent_test_hashes)
                 write(stage / 'test-report.json', {**test_report, 'changed_paths': test_changes,
                                                    'independent_file_hashes': independent_test_hashes})
                 run['test_report'] = test_report
@@ -441,7 +506,7 @@ class Factory:
                         run['checks'] = quick_results
                         break
                 changed = False
-                risks = []
+                risks = ['Independent tester changed a previously verified file: ' + full for full in sorted(verified_test_rewrites)]
                 for name, path in paths.items():
                     item = run["repos"][name]
                     if git(path, "rev-parse", "HEAD") != item.get("head", item["base"]):
@@ -465,7 +530,8 @@ class Factory:
                         risks.append(f"{name}: {size} changed lines exceeds {config['max_diff_lines']}")
                 if not changed:
                     raise FactoryError("Builder produced no changes")
-                risks.extend('Review-note disposition requires acknowledgement: ' + entry['note']
+                run['policy_escalations'] = sorted(set(risks))
+                risks.extend('Actionable review disposition requires acknowledgement: ' + entry['note']
                              for entry in run.get('note_dispositions', [])
                              if entry['disposition'] in ('accepted_risk', 'follow_up'))
                 run["risks"] = sorted(set(risks))
@@ -491,6 +557,14 @@ class Factory:
                     if attempt < config['max_attempts']:
                         continue
                     break
+                test_report['execution_evidence'] = bind_test_evidence(test_report, run['checks'], independent_checks)
+                if test_plan['tests_required']:
+                    native = self.coverage_receipts(config, repos, paths, stage / 'coverage-candidate', test_report)
+                    fresh = self.coverage_receipts(config, repos, inspection_paths, stage / 'coverage-inspection', test_report)
+                    test_report['native_test_evidence'] = [{'repo': n, 'check_index': index, 'candidate': native[(n,index)], 'inspection': fresh[(n,index)]} for n,index in native]
+                    validate_case_receipts(test_report, test_report['native_test_evidence'], plan['criteria'])
+                run['test_report'] = test_report
+                write(stage / 'test-report.json', {**test_report, 'changed_paths': test_changes, 'independent_file_hashes': independent_test_hashes})
                 run['evidence'] += self.capture(config, repos, inspection_paths, stage / 'after', 'after')
                 self.verify_inspection(inspection_paths, run)
                 diff_context = "\n".join((stage / f"{n}.diff").read_text() for n in paths)
@@ -515,8 +589,7 @@ class Factory:
                                     "and tenant violations, unintended writes, retry behavior and compatibility. "
                                     "Return exactly one evidence-backed entry for each plan criterion, preserving "
                                     "its exact text. PASS only if every criterion is met and no blocking findings. "
-                                    "Put only release-blocking problems in blocking_findings; put observations and "
-                                    "non-blocking suggestions in notes. Independently rerun relevant tests or perform "
+                                    "Put release-blocking defects in blocking_findings; concrete non-blocking improvements requiring a decision in actionable_findings; and evidence, successful probes, controller mechanics and unchanged accepted design choices in information. Do not turn information into risks. Controller policy escalations are separate and cannot be downgraded. Keep findings concise and avoid repeating supplied logs. Independently rerun relevant tests or perform "
                                     "additional read-only probes with your shell tool; do not rely only on supplied logs. "
                                     "Do not change tracked files, branches or commits. Write scratch evidence only to /tmp.",
                                     next(iter(inspection_paths.values())).parent, stage, REVIEW)
@@ -535,9 +608,9 @@ class Factory:
                                           "Recommend MERGE only for an inspected, low-risk change within scope. "
                                           "Use HUMAN for any uncertainty, schema/dependency/security or policy changes; "
                                           "use REJECT for a blocking defect. Return exactly one note_dispositions entry for "
-                                          "each review note, preserving its exact text and order. Each entry needs "
+                                          "each actionable_findings entry, preserving its exact text and order. Information needs no disposition and must not create approval work. Controller hard escalations remain binding. Each entry needs "
                                           "accepted_risk, follow_up or rework, plus a concrete reason and evidence. "
-                                          "Do not silently drop advisory notes. Do not change files.",
+                                          "Do not silently drop actionable findings; do not invent findings from informational evidence. Do not change files.",
                                           next(iter(inspection_paths.values())).parent, stage, APPROVAL)
                     self.verify_candidates(run)
                     self.verify_inspection(inspection_paths, run)
@@ -574,7 +647,7 @@ class Factory:
                 entry['follow_up_id'] = ledger.improve('Review follow-up: ' + decision['note'],
                                                        decision['reason'] + '\nEvidence: ' + decision['evidence'], source)
             if decision['disposition'] in ('accepted_risk', 'follow_up'):
-                risk = 'Review-note disposition requires acknowledgement: ' + decision['note']
+                risk = 'Actionable review disposition requires acknowledgement: ' + decision['note']
                 if risk not in run['risks']:
                     run['risks'].append(risk)
             recorded.append(entry)
@@ -659,13 +732,37 @@ class Factory:
         return read(path)
 
     def verify_release_contract(self, run):
-        if run.get('verification_version', 0) < 3:
-            raise FactoryError('This historical run predates independent test authoring and note dispositions; create a fresh run before release')
+        if run.get('verification_version', 0) < 4:
+            raise FactoryError('This historical run predates coverage evidence and categorized review; create a fresh run before release')
         if not run.get('test_plan') or not run.get('test_report') or not run.get('approval'):
             raise FactoryError('Independent testing and approval evidence is incomplete')
         plan = read(self.state / 'runs' / run['id'] / 'plan.json')
         validate_coverage(run['test_plan']['coverage'], plan)
         validate_coverage(run['test_report']['coverage'], plan)
+        from .agents import validate
+        try:
+            validate({key: run['test_report'][key] for key in TEST_REPORT['required']}, TEST_REPORT)
+            validate(run['review'], REVIEW)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise FactoryError('Invalid persisted verification contract') from exc
+        validate_review_categories(run['review'])
+        if run['test_plan']['tests_required']:
+            if not run['test_report']['test_files'] or not run['test_report'].get('verification_commands'):
+                raise FactoryError('Coverage-based testing requires named test files and configured commands')
+            report = run['test_report']
+            if report['decision'] == 'existing_coverage_sufficient':
+                if report.get('changed_paths') != []:
+                    raise FactoryError('Existing coverage cannot claim independent test changes')
+            elif report['decision'] != 'tests_added' or not set(report['test_files']).intersection(report.get('changed_paths', [])):
+                raise FactoryError('Test additions require actual changed test files')
+            files = snapshot({n: Path(item['worktree']) for n, item in run['repos'].items()})
+            for full in report['test_files']:
+                if not files.get(full) or list(files[full]) != list(report.get('independent_file_hashes', {}).get(full, [])):
+                    raise FactoryError('Independently verified test file hashes changed or are missing')
+            validate_case_receipts(report, report.get('native_test_evidence', []), plan['criteria'])
+        expected_evidence = bind_test_evidence(run['test_report'], run['checks'], run['inspection_checks'])
+        if run['test_report'].get('execution_evidence') != expected_evidence:
+            raise FactoryError('Coverage verification execution evidence is incomplete or changed')
         decisions = note_dispositions(run['review'], run['approval'])
         if any(d['disposition'] == 'rework' for d in decisions) or any(d['disposition'] == 'rework' and not d.get('resolution') for d in run.get('note_dispositions', [])):
             raise FactoryError('Unresolved review-note rework blocks release')
@@ -715,6 +812,13 @@ class Factory:
         write(run_dir / "merge-checks.json", results)
         if any(c["exit_code"] for c in results):
             raise FactoryError("Combined-code checks failed. Nothing merged; see merge-checks.json")
+        if run['test_plan']['tests_required']:
+            combined_receipts = self.coverage_receipts(config, repos, paths, integration_evidence / 'coverage', run['test_report'])
+            run['integration_test_evidence'] = [{'repo': name, 'check_index': index, 'integration': receipt}
+                                                for (name, index), receipt in combined_receipts.items()]
+            validate_case_receipts(run['test_report'], run['integration_test_evidence'],
+                                   read(run_dir / 'plan.json')['criteria'], phases=('integration',))
+            write(integration_evidence / 'test-evidence.json', run['integration_test_evidence'])
         if any(originals[n] != item['base'] for n, item in run['repos'].items()):
             plan = read(run_dir / 'plan.json')
             key = digest({'targets': originals, 'candidates': {n: i['head'] for n,i in run['repos'].items()},
@@ -729,22 +833,24 @@ class Factory:
                 combined = '\n'.join(git(paths[n], 'diff', item['base'], 'HEAD') for n, item in run['repos'].items())
                 prompt = (f"Ticket: {run['ticket']}\nPlan: {json.dumps(plan)}\nCombined diffs: {combined}\n"
                           "Independently review combined changes. Return every criterion verbatim with met and "
-                          "concrete evidence. FAIL on blocking regressions. There are no outstanding prior "
+                          "concrete evidence. Classify blocking defects in blocking_findings, actionable improvements in actionable_findings, and evidence/context in information. Controller policy escalations are separate. FAIL on blocking regressions. There are no outstanding prior "
                           "rework notes in this phase; return rework_checks=[]. Do not modify files.")
                 review = self.agent(config, 'reviewer', prompt, integration, integration_evidence / 'review', REVIEW)
                 assessment = None
-                if self.review_passes(review, plan) and review['notes']:
+                if self.review_passes(review, plan) and review['actionable_findings']:
                     assessment = self.agent(config, 'approver', f"Combined review: {json.dumps(review)}\n"
-                                            "Disposition every note verbatim and in order with accepted_risk, follow_up "
-                                            "or rework plus reason and evidence. Use HUMAN for unresolved risks. Do not edit files.",
+                                            "Disposition every actionable_findings entry verbatim and in order with accepted_risk, follow_up "
+                                            "or rework plus reason and evidence. Information is report-only. Use HUMAN for unresolved risks. Do not edit files.",
                                             integration, integration_evidence / 'review', APPROVAL)
                     self.disposition_notes(run, review, assessment, phase='combined-' + key)
                 write(receipt_path, {'review': review, 'assessment': assessment})
                 self.save(run)
+            run.setdefault('combined_reviews', {})[key] = review
+            self.save(run)
             write(integration_evidence / 'combined-review.json', review)
             if not self.review_passes(review, plan):
                 raise FactoryError('Combined-code semantic review failed; nothing merged. Review: ' + json.dumps(review))
-            if review['notes']:
+            if review['actionable_findings']:
                 if not assessment:
                     raise FactoryError('Combined review-note dispositions are missing')
                 note_dispositions(review, assessment)

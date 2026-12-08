@@ -82,14 +82,15 @@ REVIEW = {
             "required": ["criterion", "met", "evidence"],
         }},
         "blocking_findings": {"type": "array", "items": {"type": "string"}},
-        "notes": {"type": "array", "items": {"type": "string"}},
+        "actionable_findings": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "information": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "rework_checks": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "properties": {"note": {"type": "string", "minLength": 1}, "resolved": {"type": "boolean"},
                            "evidence": {"type": "string", "minLength": 1}},
             "required": ["note", "resolved", "evidence"]}},
     },
-    "required": ["verdict", "criteria", "blocking_findings", "notes", "rework_checks"],
+    "required": ["verdict", "criteria", "blocking_findings", "actionable_findings", "information", "rework_checks"],
 }
 
 
@@ -222,9 +223,11 @@ class CLIBackend:
 def validate(value, schema):
     """Validate the small closed JSON schemas used by the protocol, fail closed."""
     kind = schema["type"]
-    types = {"object": dict, "array": list, "string": str, "boolean": bool}
-    if not isinstance(value, types[kind]):
+    types = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int}
+    if not isinstance(value, types[kind]) or (kind == 'integer' and type(value) is not int):
         raise ValueError(f"Expected {kind}")
+    if kind == 'integer' and value < schema.get('minimum', value):
+        raise ValueError('Integer below minimum')
     if kind == "string" and len(value.strip()) < schema.get("minLength", 0):
         raise ValueError("Required text must not be empty")
     if "enum" in schema and value not in schema["enum"]:

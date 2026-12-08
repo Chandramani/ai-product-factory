@@ -26,18 +26,18 @@ class VerificationTests(unittest.TestCase):
         original=self.backend.run
         def run(role,*args,**kwargs):
             result=original(role,*args,**kwargs)
-            if role=='reviewer':result['notes']=['A small observation']
+            if role=='reviewer':result['actionable_findings']=['A small observation']
             return result
         self.backend.run=run
         result=self.f.run('Scoped lookup',['api'])
         self.assertEqual(result['status'],'failed')
-        self.assertIn('Every review note',result['error'])
+        self.assertIn('Every actionable review finding',result['error'])
 
     def note_backend(self, disposition):
         original=self.backend.run
         def run(role,*args,**kwargs):
             result=original(role,*args,**kwargs)
-            if role=='reviewer':result['notes']=['Consider a future compatibility check']
+            if role=='reviewer':result['actionable_findings']=['Consider a future compatibility check']
             if role=='approver':result['note_dispositions']=[{'note':'Consider a future compatibility check',
                 'disposition':disposition,'reason':'Existing behavior is preserved; add a regression in a follow-up',
                 'evidence':'Current independent boundary tests and required suite pass'}]
@@ -70,7 +70,7 @@ class VerificationTests(unittest.TestCase):
             result=original(role,*args,**kwargs)
             if role=='reviewer':
                 rounds['review']+=1
-                if rounds['review']==1: result['notes']=['Verify the empty-query boundary']
+                if rounds['review']==1: result['actionable_findings']=['Verify the empty-query boundary']
                 else:result['rework_checks']=[{'note':'Verify the empty-query boundary','resolved':True,'evidence':'Fresh review verified explicit boundary coverage and passing suite'}]
             if role=='approver' and rounds['review']==1:
                 result['note_dispositions']=[{'note':'Verify the empty-query boundary','disposition':'rework',
@@ -105,14 +105,14 @@ class VerificationTests(unittest.TestCase):
         self.assertIn('non-test path',result['error'])
         self.assertNotIn('reviewer',self.backend.calls)
 
-    def test_test_author_must_actually_add_tests(self):
+    def test_claimed_test_addition_requires_an_actual_change(self):
         def override(role,*args,**kwargs):
-            if role=='tester':return {'test_files':['api/tests/test_health.py'],
+            if role=='tester':return {'test_files':['api/tests/test_health.py'], 'decision':'tests_added','reason':'Claimed addition', 'verification_commands':[{'repo':'api','check_index':0}], 'case_refs':[],
                 'coverage':[{'criterion':'Tenant-safe lookup','cases':['Health test only']} ]}
         self.wrap(override)
         result=self.f.run('Scoped lookup',['api'])
         self.assertEqual(result['status'],'failed')
-        self.assertIn('must add or extend tests',result['error'])
+        self.assertIn('actually added or extended',result['error'])
 
     def test_missing_test_plan_coverage_stops_before_builder(self):
         def override(role,*args,**kwargs):
@@ -163,7 +163,7 @@ class VerificationTests(unittest.TestCase):
         original=self.backend.run
         def run(role,*args,**kwargs):
             value=original(role,*args,**kwargs)
-            if role=='reviewer':value['notes']=['Check combined compatibility']
+            if role=='reviewer':value['actionable_findings']=['Check combined compatibility']
             if role=='approver':value['note_dispositions']=[{'note':'Check combined compatibility','disposition':'accepted_risk',
                 'reason':'Verified the combined change is documentation-only','evidence':'Combined tree and tests preserve API behavior'}]
             return value
@@ -199,7 +199,7 @@ class VerificationTests(unittest.TestCase):
             if role == 'reviewer':
                 rounds['count'] += 1
                 if rounds['count'] == 1:
-                    result['notes'] = ['Known compatibility risk', 'Boundary needs rework']
+                    result['actionable_findings'] = ['Known compatibility risk', 'Boundary needs rework']
                 else:
                     result['rework_checks'] = [{'note': 'Boundary needs rework', 'resolved': True,
                         'evidence': 'Verified fresh independent boundary tests'}]
@@ -261,7 +261,7 @@ class VerificationTests(unittest.TestCase):
         (repo/'tests/test_new.py').write_text('def test_new(): assert True')
         with self.assertRaisesRegex(FactoryError, 'actually added'):
             validate_test_changes(before, snapshot(paths), repos,
-                {'test_files': ['api/' + existing.relative_to(repo).as_posix()]}, paths, True, True)
+                {'test_files': ['api/' + existing.relative_to(repo).as_posix()], 'decision':'tests_added', 'reason':'Claimed addition'}, paths, True, True)
 
     def test_dependency_change_cannot_claim_documentation_only(self):
         original = self.backend.run
@@ -336,7 +336,7 @@ class VerificationTests(unittest.TestCase):
                     result['rework_checks'] = [{'note': 'Retain boundary contract', 'resolved': True,
                         'evidence': 'Verified the fresh independent regression cases'}]
             else:
-                if role == 'reviewer': result['notes'] = ['Retain boundary contract']
+                if role == 'reviewer': result['actionable_findings'] = ['Retain boundary contract']
                 if role == 'approver': result['note_dispositions'] = [{'note': 'Retain boundary contract',
                     'disposition': 'rework', 'reason': 'Need boundary evidence', 'evidence': 'Review request'}]
             return result
@@ -379,6 +379,6 @@ class VerificationTests(unittest.TestCase):
         text=(self.f.state/'runs'/result['id']/'report.md').read_text()
         self.assertIn('6 sessions with unknown cost',text)
         self.assertIn('not billed cost',text)
-        self.assertIn('Independent authored tests',text)
+        self.assertIn('Independent coverage verification',text)
 
 if __name__=='__main__':unittest.main()

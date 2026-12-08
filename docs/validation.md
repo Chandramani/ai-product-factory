@@ -4,7 +4,7 @@ Verified locally on 8 December 2026 with Python 3.14, Git, installed Codex and C
 
 ## Automated suite
 
-74 standard-library unittest tests exercise real temporary Git repositories, worktrees and subprocess checks. Coding responses are supplied by a clearly labelled scripted backend for repeatability. External GitHub calls are mocked so tests cannot publish project data.
+98 standard-library unittest tests exercise real temporary Git repositories, worktrees and subprocess checks. Coding responses are supplied by a clearly labelled scripted backend for repeatability. External GitHub calls are mocked so tests cannot publish project data.
 
 Coverage includes:
 
@@ -54,3 +54,13 @@ A second disposable six-session run exercised controller scope guards after the 
 An existing personal project's acceptance probe was registered in local configuration as an external eval gate and passed alongside its full test suite. Its application candidate was not merged or pushed. Project-specific configuration, probes, identifiers and run evidence are excluded from this repository.
 
 The README diagram is a project-owned SVG with a rendered PNG. It describes the six independent sessions, release gates and local-state boundaries; it contains no project-specific data. Regenerate the vector with `python3 scripts/render_architecture.py`.
+
+## Version 0.4 coverage and review categories
+
+The suite now has 98 tests. New regressions exercise no-edit coverage sufficiency, fabricated native case IDs, non-test files, invalid or no-op command references, empty collections despite an empty-suite waiver, failed external evals, tampered evidence, builder/tester changes to verified files, combined-code removal of referenced tests, information-only normal/combined reviews, omitted actionable dispositions and unchanged controller policy escalation. Native unittest receipts are tested in fresh interpreters, including skipped, failed and empty collections. Separate actual pytest and two-worker pytest-xdist probes verified parameterized execution IDs and exclusion of skipped and xpass cases. A three-attempt regression verifies that tester rewrite escalation survives a later clean attempt; malformed adapters and missing receipt support are caught before costly implementation sessions.
+
+A disposable normalization refactor ran through all six fresh Claude Code sessions. The tester retained all seven existing tests without edits, the controller verified real native test IDs in candidate and fresh inspection, the reviewer independently checked behavior, and four informational notes generated zero actionable dispositions or risk acknowledgements. Configured tests and an operator-owned external eval passed, followed by a real disposable merge with native case verification on combined code. This validates the native-runner adapters and workflow; it does not establish semantic completeness of arbitrary tests.
+
+On the identical fixture, the prior published controller stopped after four sessions solely because the independent tester correctly made no changes after finding sufficient coverage. That failed baseline is not a completed-run cost comparison. Validation also retained an initial updated failure caused by a missing configured-command handoff and an intermediate smoke run; the handoff was fixed and tested. Successful-run costs, failed-attempt overhead and independent source-review costs are recorded separately in local evidence. A historical project comparison stays local. Differences between tasks or single stochastic runs are not evidence of general cost savings; provider-reported amounts are not actual billing.
+
+Native case receipts automatically support configured `python -m unittest` and `python -m pytest` checks. Other frameworks need an operator-owned `coverage_commands` receipt adapter. Agents cannot change check definitions or replace receipts with assertions. Framework collection and execution remain delegated to the native runners; the controller validates the resulting file and case IDs.

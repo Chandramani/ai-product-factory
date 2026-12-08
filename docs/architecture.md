@@ -9,7 +9,7 @@ flowchart LR
   Supervisor --> Plan[Fresh native planning session]
   Plan --> TestPlan[Independent test-planning session]
   TestPlan --> Build[Fresh native builder session + native hooks]
-  Build --> TestAuthor[Independent test-authoring session: tests only]
+  Build --> TestAuthor[Independent coverage verification: extend tests only for gaps]
   TestAuthor --> Inspect[Separate inspection worktree + fresh reviewer]
   Inspect --> Approve[Fresh approver + deterministic risk rules]
   Approve --> Human[Human escalation]
@@ -32,7 +32,7 @@ flowchart LR
 | GitHub adapter | Idempotent issue intake and explicitly targeted draft PR publication |
 | Plugin skills | Convenient commands into the existing controller; no competing implementation loop |
 
-A role is a fresh session, not a vendor. One installed CLI can fill every role. Provider overrides are optional. An independent test planner maps the specification to verification cases; a separate test author adds tests without permission to change production paths. Independent inspection uses a different checkout and reruns verification without relying on the builder's claimed results.
+A role is a fresh session, not a vendor. One installed CLI can fill every role. Provider overrides are optional. An independent test planner maps the specification to verification cases; a separate tester verifies sufficient existing coverage or extends tests only for concrete gaps, without permission to change production paths. Controller-owned candidate and inspection receipts bind verification command references. Independent inspection uses a different checkout and reruns verification without relying on the builder's claimed results.
 
 ## Stop conditions
 
@@ -48,4 +48,4 @@ The controller's state is outside target repositories. All work-specific registr
 
 Native sessions run outside the factory repository hierarchy, so its AGENTS.md test commands cannot be inherited by target work. Controlled boundary files carry selected repo instructions, while existing nested target instructions and native global policy remain applicable. Test-planning and test-authoring sessions are distinct from implementation and review. Tests/evals remain controller-owned release gates, and recognized zero-test collections fail closed.
 
-Every advisory note has a recorded disposition. Rework is explicitly rechecked, follow-ups are durable, and accepted risks require operator acknowledgement. A passing verdict alone cannot erase notes. Partial provider-reported costs are displayed as a subtotal with missing-session counts, never as a complete billed amount.
+Every actionable finding has a recorded disposition; information is report-only and controller policy escalations remain separate. Rework is explicitly rechecked, follow-ups are durable, and accepted risks require operator acknowledgement. A passing verdict alone cannot erase notes. Partial provider-reported costs are displayed as a subtotal with missing-session counts, never as a complete billed amount.

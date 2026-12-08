@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1100" viewBox="0 0 1600 1100" role="img" aria-labelledby="title desc">
 <title id="title">How AI Product Factory works</title>
-<desc id="desc">Six fresh configurable native sessions: specification, independent test planning, implementation, independent test authoring, inspection and review, then explicit note dispositions and approval. The controller runs tests and eval gates before a verified merge queue.</desc>
+<desc id="desc">Six fresh configurable native sessions: specification, independent test planning, implementation, independent coverage verification, inspection and review, then explicit note dispositions and approval. The controller runs tests and eval gates before a verified merge queue.</desc>
 <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#557488" stroke-width="1.5"/></marker></defs>
 <rect width="1600" height="1100" fill="#f4f7fb"/>
 <g font-family="Arial, Helvetica, sans-serif" fill="#122c40">
@@ -31,11 +31,11 @@
 <text x="1122" y="442" font-size="23" fill="#385467">Work in isolated repo worktrees.</text>
 <rect x="1096" y="560" width="440" height="230" rx="18" fill="#ffffff" stroke="#ccdae5"/>
 <circle cx="1130" cy="597" r="20" fill="#0c6e79"/><text x="1130" y="605" text-anchor="middle" font-size="23" fill="white" font-weight="700">4</text>
-<text x="1164" y="605" font-size="28" font-weight="700">Author tests</text>
+<text x="1164" y="605" font-size="28" font-weight="700">Verify coverage</text>
 <text x="1122" y="645" font-size="19" fill="#0c6e79" font-weight="700">INDEPENDENT TESTER</text>
-<text x="1122" y="688" font-size="23" fill="#385467">Add tests to the target repo.</text>
-<text x="1122" y="719" font-size="23" fill="#385467">Test-only changes are enforced.</text>
-<text x="1122" y="750" font-size="23" fill="#385467">Failures return to the builder.</text>
+<text x="1122" y="688" font-size="23" fill="#385467">Verify existing tests; add only</text>
+<text x="1122" y="719" font-size="23" fill="#385467">for concrete gaps. Real command</text>
+<text x="1122" y="750" font-size="23" fill="#385467">receipts bind the evidence.</text>
 <rect x="580" y="560" width="440" height="230" rx="18" fill="#ffffff" stroke="#ccdae5"/>
 <circle cx="614" cy="597" r="20" fill="#0c6e79"/><text x="614" y="605" text-anchor="middle" font-size="23" fill="white" font-weight="700">5</text>
 <text x="648" y="605" font-size="28" font-weight="700">Inspect and review</text>
@@ -47,9 +47,9 @@
 <circle cx="98" cy="597" r="20" fill="#0c6e79"/><text x="98" y="605" text-anchor="middle" font-size="23" fill="white" font-weight="700">6</text>
 <text x="132" y="605" font-size="28" font-weight="700">Disposition + approve</text>
 <text x="90" y="645" font-size="19" fill="#0c6e79" font-weight="700">APPROVER + POLICY GATES</text>
-<text x="90" y="688" font-size="23" fill="#385467">Every note needs an outcome:</text>
-<text x="90" y="719" font-size="23" fill="#385467">accept risk, follow up or rework.</text>
-<text x="90" y="750" font-size="23" fill="#385467">No silent advisory-note bypass.</text>
+<text x="90" y="688" font-size="23" fill="#385467">Actionable findings need outcomes.</text>
+<text x="90" y="719" font-size="23" fill="#385467">Information stays in the report.</text>
+<text x="90" y="750" font-size="23" fill="#385467">Policy flags remain binding.</text>
 <path d="M504 367 H568" fill="none" stroke="#557488" stroke-width="2.5" marker-end="url(#arrow)"/>
 <path d="M1020 367 H1084" fill="none" stroke="#557488" stroke-width="2.5" marker-end="url(#arrow)"/>
 <path d="M1316 482 V548" fill="none" stroke="#557488" stroke-width="2.5" marker-end="url(#arrow)"/>

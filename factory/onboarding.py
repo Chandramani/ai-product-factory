@@ -5,6 +5,7 @@ import shlex
 
 from .agents import FactoryError
 from .core import git, write
+from .verification import coverage_indices
 
 
 def propose(path):
@@ -41,7 +42,9 @@ def propose(path):
             'evals': [], 'inspection_checks': [], 'screenshots': [],
             'dirty_entries': len(git(path, 'status', '--porcelain').splitlines()),
             'branch': git(path, 'symbolic-ref', '--short', 'HEAD'),
-            'verified': False, 'needs_commands': not bool(checks)}
+            'verified': False, 'needs_commands': not bool(checks),
+            'coverage_adapter_required': not bool(coverage_indices({'checks': checks})),
+            'coverage_guidance': 'Configure coverage_commands and coverage_id_format for non-native test commands before code tickets.'}
 
 
 def apply(factory, name, proposal):

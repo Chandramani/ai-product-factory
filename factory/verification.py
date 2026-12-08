@@ -15,8 +15,17 @@ TEST_PLAN = {'type': 'object', 'additionalProperties': False,
              'properties': {'tests_required': {'type': 'boolean'}, 'reason': TEXT, 'coverage': COVERAGE},
              'required': ['tests_required', 'reason', 'coverage']}
 TEST_REPORT = {'type': 'object', 'additionalProperties': False,
-               'properties': {'test_files': {'type': 'array', 'items': TEXT}, 'coverage': COVERAGE},
-               'required': ['test_files', 'coverage']}
+               'properties': {'test_files': {'type': 'array', 'items': TEXT}, 'coverage': COVERAGE,
+                              'decision': {'type': 'string', 'enum': ['existing_coverage_sufficient', 'tests_added', 'documentation_only']},
+                              'reason': TEXT,
+                              'case_refs': {'type':'array', 'items': {'type':'object', 'additionalProperties':False,
+                                  'properties': {'criterion':TEXT, 'repo':TEXT, 'file':TEXT, 'test_id':TEXT},
+                                  'required':['criterion','repo','file','test_id']}},
+                              'verification_commands': {'type': 'array', 'items': {
+                                  'type': 'object', 'additionalProperties': False,
+                                  'properties': {'repo': TEXT, 'check_index': {'type': 'integer', 'minimum': 0}},
+                                  'required': ['repo', 'check_index']}}},
+               'required': ['test_files', 'coverage', 'decision', 'reason', 'verification_commands', 'case_refs']}
 DISPOSITIONS = {'type': 'array', 'items': {
     'type': 'object', 'additionalProperties': False,
     'properties': {'note': TEXT, 'disposition': {'type': 'string', 'enum': ['accepted_risk', 'follow_up', 'rework']},
@@ -29,6 +38,8 @@ DEFAULT_TEST_PATHS = ['tests/*', '**/tests/*', 'test/*', '**/test/*', '**/*.test
 def validate_coverage(coverage, plan):
     if [c['criterion'] for c in coverage] != plan['criteria']:
         raise FactoryError('Independent test coverage must address every plan criterion exactly once in order')
+    if any(not case.strip() for entry in coverage for case in entry['cases']):
+        raise FactoryError('Coverage requires concrete named cases or verification evidence')
 
 
 def test_path(name, profile):
@@ -78,26 +89,92 @@ def validate_test_changes(before, after, repos, report, paths, tests_required, f
             raise FactoryError('Independent tester deleted an existing file: ' + full)
         if after.get(full) and after[full][0] == 'symlink':
             raise FactoryError('Independent tester introduced a symlink: ' + full)
-    if tests_required and first_attempt and not changed:
-        raise FactoryError('Independent tester must add or extend tests in the target repository')
     if tests_required and not report['test_files']:
         raise FactoryError('Independent test report must identify actual test files')
     content_changes = [full for full in changed if after.get(full) and (full not in before or before[full][1] != after[full][1])]
-    if tests_required and first_attempt and not set(report['test_files']).intersection(content_changes):
-        raise FactoryError('Independent test report must identify an actually added or extended test file')
+    decision = report.get('decision')
+    if tests_required:
+        if not report.get('reason', '').strip() or decision not in ('tests_added', 'existing_coverage_sufficient'):
+            raise FactoryError('Independent testing requires an explicit coverage decision and reason')
+        if decision == 'tests_added' and not set(report['test_files']).intersection(content_changes):
+            raise FactoryError('Independent test report must identify an actually added or extended test file')
+        if decision == 'existing_coverage_sufficient' and changed:
+            raise FactoryError('Existing-coverage verification must leave test files unchanged')
+        commands = report.get('verification_commands', [])
+        covered_repos = {full.split('/', 1)[0] for full in report['test_files']}
+        if not commands or not covered_repos.issubset({c['repo'] for c in commands}):
+            raise FactoryError('Coverage requires configured verification commands for each referenced repository')
+    elif decision not in (None, 'documentation_only'):
+        raise FactoryError('Documentation-only testing requires the documentation_only decision')
+    for command in report.get('verification_commands', []):
+        repo, index = command['repo'], command['check_index']
+        if repo not in repos or type(index) is not int or not 0 <= index < len(repos[repo]['checks']):
+            raise FactoryError('Verification commands must reference existing controller-configured checks')
     for full in report['test_files']:
         parts = full.split('/', 1)
         if len(parts) != 2 or parts[0] not in repos:
             raise FactoryError('Test report paths must use REPO/relative/path')
         repo, name = parts
         path = paths[repo] / name
-        if not test_path(name, repos[repo]) or not path.is_file() or path.is_symlink():
+        if '..' in Path(name).parts or Path(name).is_absolute() or not path.resolve().is_relative_to(paths[repo].resolve()) or not test_path(name, repos[repo]) or not path.is_file() or path.is_symlink():
             raise FactoryError('Test report references a missing or forbidden test file')
     return changed
 
 
 def note_dispositions(review, approval):
     decisions = approval['note_dispositions']
-    if [d['note'] for d in decisions] != review['notes']:
-        raise FactoryError('Every review note requires exactly one ordered disposition; none may be silently dropped')
+    if [d['note'] for d in decisions] != review['actionable_findings']:
+        raise FactoryError('Every actionable review finding requires exactly one ordered disposition; none may be silently dropped')
     return decisions
+
+
+def validate_review_categories(review):
+    seen = set()
+    for category in ('blocking_findings', 'actionable_findings', 'information'):
+        for finding in review[category]:
+            if not finding.strip() or finding.strip() in seen:
+                raise FactoryError('Review categories require distinct, nonempty findings')
+            seen.add(finding.strip())
+
+
+def bind_test_evidence(report, checks, inspection_checks):
+    """Only controller execution receipts can satisfy a tester's command references."""
+    evidence = []
+    for command in report['verification_commands']:
+        item = dict(command)
+        for phase, results in (('candidate', checks), ('inspection', inspection_checks)):
+            matching = [c for c in results if c['repo'] == command['repo'] and c['kind'] == 'checks']
+            index = command['check_index']
+            if not 0 <= index < len(matching) or matching[index]['exit_code'] != 0:
+                raise FactoryError('Coverage verification lacks a passing controller execution receipt')
+            item[phase] = matching[index]
+        evidence.append(item)
+    return evidence
+
+
+def validate_case_receipts(report, evidence, criteria, phases=('candidate', 'inspection')):
+    refs = report['case_refs']
+    if not refs or {r['criterion'] for r in refs} != set(criteria):
+        raise FactoryError('Every criterion requires actual executed test references')
+    if {r['repo'] + '/' + r['file'] for r in refs} != set(report['test_files']):
+        raise FactoryError('Every referenced test file must have actual executed cases')
+    if {(e['repo'], e['check_index']) for e in evidence} != {(c['repo'], c['check_index']) for c in report['verification_commands']}:
+        raise FactoryError('Native test receipts do not match configured verification references')
+    for phase in phases:
+        if any(item[phase].get('exit_code') != 0 or not item[phase].get('cases') for item in evidence):
+            raise FactoryError('Native test execution evidence is missing or not passing')
+        executed = {(item['repo'], case['file'], case['test_id'])
+                    for item in evidence for case in item[phase]['cases']}
+        for ref in refs:
+            if (ref['repo'], ref['file'], ref['test_id']) not in executed:
+                raise FactoryError('Coverage cites a case not executed successfully by the native runner: ' + ref['test_id'])
+
+
+def coverage_indices(profile):
+    indices = set(int(index) for index in profile.get('coverage_commands', {}))
+    for index, command in enumerate(profile['checks']):
+        if '-m' in command:
+            module = command.index('-m') + 1
+            if module < len(command) and command[module] in ('unittest', 'pytest'):
+                indices.add(index)
+    return sorted(indices)

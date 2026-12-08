@@ -8,7 +8,7 @@ The controller coordinates delivery and delegates coding to installed native too
 | Durable shared board | Transactional SQLite tickets, run records and events | Dependency, rejection, recovery and direct-merge state tests |
 | Specification station | Fresh planning session with structured criteria and ambiguity flag | Clarification stops before building |
 | Workspace isolation | One candidate worktree per selected repo per run | Real multi-repo Git integration tests |
-| Independent test planning/authoring | Fresh specification-based test plan; fresh test author changes target test paths only | Coverage, test-diff and production-mutation gates; six-session native smoke run |
+| Coverage-based independent testing | Fresh test plan; existing coverage with actual receipts or test-only additions for gaps | Coverage, test-diff and production-mutation gates; six-session native smoke run |
 | Native builder sessions | Configurable tool per role; native shell, tests, debugging and delegation | Real single-provider Claude and Codex runs; distinct role session IDs verified |
 | Independent inspection | Separate fresh worktrees, fresh checks/probes, separate reviewer | Checkout separation, mutation and criterion coverage tests; real independent probes |
 | Edit and completion gates | Native PostToolUse/Stop bridge plus deterministic final gates | Hook failure/cap tests and real native execution receipts |
@@ -17,7 +17,7 @@ The controller coordinates delivery and delegates coding to installed native too
 | Merge queue | Serial combined-code setup, checks, inspection probes and semantic review | Advanced-base, regression, stopped-queue and inspection-only gate tests |
 | Visual evidence | Before/after PNGs, desktop/mobile helper, hashes, exact repo ownership | Actual browser captures and prefix-similar ownership/upload regression tests |
 | GitHub publication | Explicit matching destinations; candidate push, draft PR, optional visual assets | Controlled integration tests; no automatic raw-log upload |
-| Review-note dispositions | Ordered outcomes with reasons/evidence, durable follow-ups, rework verification and final plan | Omitted/mismatched note and unresolved-rework regressions |
+| Actionable review categories | Blocking/actionable/information separation; ordered actionable dispositions; controller-owned policy flags | Omitted/mismatched note and unresolved-rework regressions |
 | Instruction isolation | External runtime ancestry and selected-project boundary documents | Parent instruction leakage and invalid runtime root tests |
 | Measurement | Time, outcomes, rework, token usage and reported cost | Unknown-cost handling tests and actual provider outputs |
 | Continuous improvement | Failure/escalation/rejection records with concrete resolutions | Local improvement lifecycle and retry-feedback tests |

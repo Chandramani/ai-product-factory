@@ -30,9 +30,12 @@ class ScriptedBackend:
             files=[]
             for path in Path(cwd).glob('*/app.py'):
                 test=path.parent/'tests/test_independent.py'
+                unchanged = test.exists()
                 test.write_text('import unittest\nfrom app import search_documents\nclass Boundary(unittest.TestCase):\n def test_isolation(self): self.assertEqual(search_documents("acme", "secret"), [])\n def test_match(self): self.assertEqual([d["id"] for d in search_documents("acme", "renewal")], ["d1"])\n')
                 files.append(path.parent.name+'/tests/test_independent.py')
-            return {'test_files':files,'coverage':[{'criterion':'Tenant-safe lookup','cases':['Boundary.test_isolation','Boundary.test_match']}]}
+            return {'test_files':files, 'decision':'existing_coverage_sufficient' if unchanged else 'tests_added', 'reason':'Independent boundary coverage verified',
+                    'verification_commands':[{'repo':name.split('/')[0],'check_index':0} for name in files],
+                    'case_refs':[{'criterion':'Tenant-safe lookup','repo':name.split('/')[0],'file':'tests/test_independent.py','test_id':'test_independent.Boundary.test_isolation'} for name in files], 'coverage':[{'criterion':'Tenant-safe lookup','cases':['Boundary.test_isolation','Boundary.test_match']}]}
         if role == 'approver':
             return {'decision':'MERGE','reason':'Within scope; no blocking findings','note_dispositions':[]}
         if role == 'builder':
@@ -45,7 +48,7 @@ class ScriptedBackend:
             next(Path(cwd).glob('*/app.py')).write_text('changed')
         return {'verdict':'FAIL' if self.fail_review else 'PASS',
                 'criteria':[{'criterion':'Wrong' if self.omit else 'Tenant-safe lookup', 'met':True, 'evidence':'Inspected predicate and copies'}],
-                'blocking_findings':['Missing case'] if self.fail_review else [], 'notes':[], 'rework_checks':[]}
+                'blocking_findings':['Missing case'] if self.fail_review else [], 'actionable_findings':[], 'information':[], 'rework_checks':[]}
 
 class FactoryTests(unittest.TestCase):
     def setUp(self):
@@ -173,6 +176,6 @@ class FactoryTests(unittest.TestCase):
         self.assertTrue((self.f.state/'runs'/run['id']/'run.json').exists())
         self.assertEqual(git(self.root/'api','rev-parse',run['repos']['api']['candidate_branch']),run['repos']['api']['head'])
     def test_schema_fails_closed(self):
-        with self.assertRaises(ValueError): validate({'verdict':'PASS','criteria':[],'blocking_findings':[],'notes':[], 'rework_checks':[]}, REVIEW)
+        with self.assertRaises(ValueError): validate({'verdict':'PASS','criteria':[],'blocking_findings':[],'actionable_findings':[], 'information':[], 'rework_checks':[]}, REVIEW)
 
 if __name__ == '__main__': unittest.main()

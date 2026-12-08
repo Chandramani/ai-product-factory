@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def render():
     parts = ['''<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1100" viewBox="0 0 1600 1100" role="img" aria-labelledby="title desc">
 <title id="title">How AI Product Factory works</title>
-<desc id="desc">Six fresh configurable native sessions: specification, independent test planning, implementation, independent test authoring, inspection and review, then explicit note dispositions and approval. The controller runs tests and eval gates before a verified merge queue.</desc>
+<desc id="desc">Six fresh configurable native sessions: specification, independent test planning, implementation, independent coverage verification, inspection and review, then explicit note dispositions and approval. The controller runs tests and eval gates before a verified merge queue.</desc>
 <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#557488" stroke-width="1.5"/></marker></defs>
 <rect width="1600" height="1100" fill="#f4f7fb"/>
 <g font-family="Arial, Helvetica, sans-serif" fill="#122c40">
@@ -26,9 +26,9 @@ def render():
     card(64, 252, 1, 'Specify', 'PLANNER', ['Turn the ticket into checkable', 'criteria, scope and constraints.', 'Ambiguity stops the line.'])
     card(580, 252, 2, 'Plan verification', 'INDEPENDENT TEST PLANNER', ['Design success, failure and', 'regression cases from the spec.', "Use the target repo's framework."])
     card(1096, 252, 3, 'Implement', 'BUILDER', ['Explore, code, test and debug', 'with the native coding harness.', 'Work in isolated repo worktrees.'])
-    card(1096, 560, 4, 'Author tests', 'INDEPENDENT TESTER', ['Add tests to the target repo.', 'Test-only changes are enforced.', 'Failures return to the builder.'])
+    card(1096, 560, 4, 'Verify coverage', 'INDEPENDENT TESTER', ['Verify existing tests; add only', 'for concrete gaps. Real command', 'receipts bind the evidence.'])
     card(580, 560, 5, 'Inspect and review', 'INDEPENDENT REVIEWER', ['Fresh checkout; re-run tests,', 'evals and configured screenshots.', 'Check every acceptance criterion.'])
-    card(64, 560, 6, 'Disposition + approve', 'APPROVER + POLICY GATES', ['Every note needs an outcome:', 'accept risk, follow up or rework.', 'No silent advisory-note bypass.'])
+    card(64, 560, 6, 'Disposition + approve', 'APPROVER + POLICY GATES', ['Actionable findings need outcomes.', 'Information stays in the report.', 'Policy flags remain binding.'])
     for path in ['M504 367 H568', 'M1020 367 H1084', 'M1316 482 V548', 'M1096 675 H1032', 'M580 675 H516']:
         parts.append(f'<path d="{path}" fill="none" stroke="#557488" stroke-width="2.5" marker-end="url(#arrow)"/>')
     parts.append('''<path d="M284 790 V844" fill="none" stroke="#557488" stroke-width="2.5" marker-end="url(#arrow)"/>
