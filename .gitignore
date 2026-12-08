@@ -19,3 +19,6 @@ credentials.json
 *.sqlite3
 .DS_Store
 output/
+
+# All conventional local state directories remain private.
+/.factory*/

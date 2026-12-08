@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from factory.agents import CLIBackend, FactoryError, PLAN, process
@@ -37,6 +39,24 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(FactoryError):
                 CLIBackend('claude').run('builder','Build',self.path,self.path/'logs')
         self.assertEqual((self.path/'logs/builder.stderr.txt').read_text(), 'diagnostic')
+    def test_controller_stop_terminates_only_its_active_children(self):
+        import factory.agents as agents
+        result=[]
+        worker=threading.Thread(target=lambda:result.append(process([sys.executable,'-c','import time; time.sleep(10)'],self.path,timeout=15)))
+        worker.start()
+        try:
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                with agents._process_lock:
+                    if agents._processes: break
+                time.sleep(0.01)
+            agents.stop_processes()
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            self.assertNotEqual(result[0][0],0)
+        finally:
+            agents._cancelled.clear()
+
     def test_timeout_stops_process(self):
         with self.assertRaisesRegex(FactoryError, 'exceeded'):
             process([sys.executable,'-c','import time; time.sleep(10)'],self.path,timeout=0.05)

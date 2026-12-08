@@ -1,0 +1,14 @@
+{
+  "name": "ai-product-factory",
+  "owner": {
+    "name": "Chandramani"
+  },
+  "plugins": [
+    {
+      "name": "factory",
+      "source": "./plugins/factory",
+      "description": "Coordinate native coding tools across isolated repository workspaces"
+    }
+  ],
+  "description": "Local delivery coordination using native coding tools"
+}

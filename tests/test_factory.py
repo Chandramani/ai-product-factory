@@ -23,6 +23,8 @@ class ScriptedBackend:
         self.calls.append(role)
         if role == 'planner':
             return {'summary':'Scoped lookup', 'criteria':['Tenant-safe lookup'], 'risks':[], 'needs_clarification':self.clarify}
+        if role == 'approver':
+            return {'decision':'MERGE','reason':'Within scope; no blocking findings'}
         if role == 'builder':
             for path in Path(cwd).glob('*/app.py'):
                 path.write_text(path.read_text().replace('    raise NotImplementedError', IMPL.rstrip()))
@@ -62,7 +64,7 @@ class FactoryTests(unittest.TestCase):
         run = self.run_ticket(['api','web'])
         self.assertEqual(run['status'], 'awaiting_approval', run)
         self.assertEqual(git(api, 'rev-parse', 'HEAD'), initial)
-        self.assertEqual(self.backend.calls, ['planner','builder','reviewer'])
+        self.assertEqual(self.backend.calls, ['planner','builder','reviewer','approver'])
         (api / 'README.md').write_text('Concurrent unrelated change')
         self.commit(api, 'Concurrent')
         result = self.f.merge(run['id'])

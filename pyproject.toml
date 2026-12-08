@@ -4,10 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-product-factory"
-version = "0.1.0"
+version = "0.2.0"
 description = "Evidence-driven delivery for AI products, powered by Codex or Claude Code"
 requires-python = ">=3.11"
 dependencies = []
+license = {file = "LICENSE"}
+
+[project.optional-dependencies]
+visual = ["playwright"]
 
 [project.scripts]
 factory = "factory.cli:main"

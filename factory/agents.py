@@ -3,6 +3,10 @@ import json
 import os
 from pathlib import Path
 import signal
+import shlex
+import sys
+import time
+import threading
 import subprocess
 import tempfile
 
@@ -11,22 +15,50 @@ class FactoryError(RuntimeError):
     pass
 
 
+_process_lock = threading.RLock()
+_processes = set()
+_cancelled = threading.Event()
+
+
+def stop_processes():
+    """Stop only subprocess groups launched by this controller, never unrelated tools."""
+    _cancelled.set()
+    with _process_lock:
+        processes = list(_processes)
+    for proc in processes:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
 def process(argv, cwd, timeout=600, stdin=None):
     """Bound execution time, including child processes, and retain diagnostics."""
+    if _cancelled.is_set():
+        raise FactoryError('Controller execution was cancelled')
     proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True)
+    with _process_lock:
+        _processes.add(proc)
     try:
-        out, err = proc.communicate(stdin, timeout=timeout)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
-        os.killpg(proc.pid, signal.SIGTERM)
         try:
-            proc.communicate(timeout=3)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-        raise FactoryError(f"Command interrupted or exceeded {timeout}s: {argv[0]}")
-    return proc.returncode, out, err
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+            raise FactoryError(f"Command interrupted or exceeded {timeout}s: {argv[0]}")
+        return proc.returncode, out, err
+    finally:
+        with _process_lock:
+            _processes.discard(proc)
 
 
 PLAN = {
@@ -56,6 +88,33 @@ REVIEW = {
 }
 
 
+APPROVAL = {
+    'type': 'object', 'additionalProperties': False,
+    'properties': {'decision': {'type': 'string', 'enum': ['MERGE', 'HUMAN', 'REJECT']},
+                   'reason': {'type': 'string'}},
+    'required': ['decision', 'reason'],
+}
+
+
+def aggregate_metrics(directory):
+    sessions = []
+    directory = Path(directory)
+    files = set(directory.glob('*.metrics.json'))
+    for pattern in ('planning/*.metrics.json', 'attempt-*/*.metrics.json', 'integration-*/review/*.metrics.json'):
+        files.update(directory.glob(pattern))
+    for file in sorted(files):
+        try:
+            sessions.append(json.loads(file.read_text()))
+        except (OSError, ValueError):
+            continue
+    known_costs = [s['cost_usd'] for s in sessions if isinstance(s.get('cost_usd'), (int, float))]
+    return {'sessions': len(sessions), 'agent_seconds': round(sum(s.get('seconds', 0) for s in sessions), 3),
+            'input_tokens': sum(s.get('input_tokens', 0) for s in sessions),
+            'output_tokens': sum(s.get('output_tokens', 0) for s in sessions),
+            'cost_usd': round(sum(known_costs), 6) if known_costs else None,
+            'cost_complete': bool(sessions) and len(known_costs) == len(sessions)}
+
+
 class CLIBackend:
     def __init__(self, name, timeout=600):
         if name not in ("codex", "claude"):
@@ -63,13 +122,15 @@ class CLIBackend:
         self.name, self.timeout = name, timeout
 
     def run(self, role, prompt, cwd, artifacts, schema=None):
+        started = time.monotonic()
+        wall_started = time.time()
         artifacts = Path(artifacts)
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / f"{role}.prompt.txt").write_text(prompt)
         if self.name == "codex":
             with tempfile.TemporaryDirectory(prefix="factory-schema-") as td:
                 result = artifacts / f"{role}.result.txt"
-                argv = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--color", "never",
+                argv = ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--color", "never",
                         "--sandbox", "workspace-write" if role == "builder" else "read-only",
                         "--output-last-message", str(result)]
                 if schema:
@@ -79,11 +140,20 @@ class CLIBackend:
                 code, out, err = process(argv + ["-"], cwd, self.timeout, prompt)
                 answer = result.read_text() if result.exists() else ""
         else:
-            tools = "Read,Glob,Grep,Edit,Write" if role == "builder" else "Read,Glob,Grep"
+            tools = ("Read,Glob,Grep,Edit,Write,Bash,Agent" if role == "builder" else
+                     "Read,Glob,Grep,Bash" if role == "reviewer" else "Read,Glob,Grep")
             argv = ["claude", "-p", "--output-format", "json", "--no-session-persistence",
-                    "--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk",
+                    "--tools", tools, "--allowedTools", tools.replace(',Bash', ''),
+                    "--permission-mode", getattr(self, 'permission_mode', 'auto' if role in ('builder', 'reviewer') else 'dontAsk'),
+                    "--permission-prompts", "none",
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                     "--setting-sources", ""]
+            hook_config = artifacts / 'hook-config.json'
+            if role == 'builder' and hook_config.exists():
+                from .hooks import settings
+                argv += ['--settings', json.dumps(settings(min(self.timeout, 300)))]
+            if getattr(self, 'budget_usd', None):
+                argv += ['--max-budget-usd', str(self.budget_usd)]
             if schema:
                 argv += ["--json-schema", json.dumps(schema)]
             code, out, err = process(argv, cwd, self.timeout, prompt)
@@ -94,6 +164,39 @@ class CLIBackend:
                 answer = json.dumps(envelope["structured_output"]) if schema else envelope.get("result", "")
             except (ValueError, KeyError, TypeError):
                 answer = ""
+        if role == 'builder' and (artifacts / 'hook-config.json').exists():
+            hook_data = json.loads((artifacts / 'hook-config.json').read_text())
+            if any(r.get('edit_checks') for r in hook_data['repos'].values()):
+                receipts = []
+                for file in Path(cwd).glob('native-PostToolUse-*/receipt.json'):
+                    receipt = json.loads(file.read_text())
+                    if receipt['at'] >= wall_started:
+                        receipts.append(receipt)
+                if not receipts:
+                    code = code or 1
+                    err += '\nNative edit checks produced no execution receipts. Review native hooks/settings (Codex: /hooks), then retry.\n'
+        usage = {}
+        cost = None
+        if self.name == 'claude':
+            try:
+                data = json.loads(out)
+                usage, cost = data.get('usage', {}), data.get('total_cost_usd')
+            except (ValueError, AttributeError):
+                pass
+        else:
+            for line in out.splitlines():
+                try:
+                    event = json.loads(line)
+                    if event.get('type') == 'turn.completed':
+                        usage = event.get('usage', {})
+                except (ValueError, AttributeError):
+                    continue
+        metrics = {'provider': self.name, 'role': role, 'seconds': round(time.monotonic() - started, 3),
+                   'input_tokens': usage.get('input_tokens', 0) + (usage.get('cache_read_input_tokens', 0) + usage.get('cache_creation_input_tokens', 0) if self.name == 'claude' else 0),
+                   'cached_input_tokens': usage.get('cache_read_input_tokens', usage.get('cached_input_tokens', 0)),
+                   'output_tokens': usage.get('output_tokens', 0),
+                   'cost_usd': cost, 'exit_code': code}
+        (artifacts / f'{role}.metrics.json').write_text(json.dumps(metrics, indent=2) + '\n')
         (artifacts / f"{role}.stdout.txt").write_text(out)
         (artifacts / f"{role}.stderr.txt").write_text(err)
         if code or not answer:

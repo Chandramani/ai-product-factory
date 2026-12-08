@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+PLUGIN_SOURCE_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+export PYTHONPATH="${FACTORY_HOME:-$PLUGIN_SOURCE_ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+exec "${FACTORY_PYTHON:-python3}" -m factory "$@"

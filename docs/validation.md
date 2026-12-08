@@ -1,34 +1,44 @@
 # Validation
 
-Verified locally on 8 December 2026 using Python 3.14, Git, installed Codex CLI and installed Claude Code CLI.
+Verified locally on 8 December 2026 with Python 3.14, Git, installed Codex and Claude Code CLIs, and optional Playwright with Google Chrome. No work repositories, customer data or production services were used in validation.
 
-## Automated workflow and adapter checks
+## Automated suite
 
-23 standard-library unittest tests use real temporary Git repositories and worktrees, with a labelled scripted backend for deterministic agent responses. They cover:
+47 standard-library unittest tests exercise real temporary Git repositories, worktrees and subprocess checks. Coding responses are supplied by a clearly labelled scripted backend for repeatability. External GitHub calls are mocked so tests cannot publish project data.
 
-- Multi-repo ticket delivery and merging with new unrelated changes on a target branch.
-- Required baseline, setup, acceptance checks and bounded rework.
-- Cross-repo checks in sibling build and integration worktrees.
-- Independent review rejection, missing criteria and reviewer mutations.
-- Dirty original checkouts, tampered candidates, changed configuration and disabled repos.
-- Explicit acknowledgement of protected/large changes and preventing repeated merges.
-- Combined-code regression blocking all original-branch updates.
-- Controller locking and cleanup retaining commits/evidence.
-- Native CLI argument restrictions, schema parsing, CLI error envelopes and process timeout.
+Coverage includes:
 
-The offline suite does not prove semantic quality of an LLM reviewer, arbitrary project compatibility, crash recovery, or distributed atomicity.
+- Multi-repo delivery, candidate immutability and merging against advanced targets.
+- Parallel workers, dependency blocking and declared ownership serialization.
+- Persistent ticket states, rejection, retry, recovery and retained evidence.
+- Human escalation versus low-risk automatic approval.
+- Combined-code regressions, including inspection-only probes, stopping the merge queue.
+- Dirty originals, disabled repos, changed configuration and reviewer mutations.
+- Independent inspection checkouts, every acceptance criterion, bounded rework and completion gates.
+- Native hook failure feedback and bounded Stop continuation.
+- Missing screenshot evidence failing closed; changed visual assets blocked before upload.
+- Idempotent issue intake, explicit matching publication destinations, draft PR journaling and opt-in evidence upload.
+- Accurate handling of missing provider cost data, role configuration, local-only onboarding, controller cancellation and subprocess timeouts.
 
-## Actual CLI smoke test
+Command: `python3 -m unittest discover -s tests -v`.
 
-A local demo run used real coding tools, not the scripted backend:
+## Actual native-tool and browser runs
 
-1. Codex planned the tenant-scoped search ticket against a fresh demo repository.
-2. Codex implemented the feature and added five search tests.
-3. The controller ran six unit tests (including the existing health test) and four external behavior evaluations; both commands exited zero.
-4. A fresh Claude Code session inspected each plan criterion and the actual code, returned PASS, and recorded non-blocking notes separately.
-5. Protected test-file changes were inspected and explicitly acknowledged.
-6. The merge operation reran both commands against the combined code and merged into the disposable demo's local main branch.
+The following used authenticated installed tools rather than the scripted backend. Logs and identifiers remain in ignored local state.
 
-All run prompts, CLI outputs, diffs, checks, reviewer verdicts and merge-check results remain in ignored local `.factory/runs/` evidence. No hosted repository, production service or work repository was involved in this live test. The reviewer has read tools, not a shell; test execution is independently controlled by the deterministic controller.
+1. **Parallel single-provider delivery:** two disposable repositories ran concurrently, using Claude Code for planner, builder, reviewer and approver. A documentation ticket passed low-risk automatic approval and merged. A tenant-scoped search ticket passed tests and external acceptance evaluations, then waited for human acknowledgement of protected test changes before merging.
+2. **Visual evidence:** the search ticket produced desktop and mobile PNGs before implementation and after fresh inspection. The mobile output was visually inspected. Assets were hashed and linked in local reports. This checks artifact collection and a controlled fixture, not the visual quality of arbitrary applications.
+3. **Native automatic permission handling:** a follow-up input-contract ticket passed with native shell approval policy enabled, independent inspection and explicit protected-path acknowledgement.
+4. **Native hook receipts:** a further documentation ticket ran configured edit checks through native PostToolUse and Stop hooks. Four execution receipts were collected, followed by fresh review/approval and a successful automatic local merge.
+5. **Codex-only delivery:** a fresh disposable search repo used Codex for all four roles, passed independent verification and merged after protected-path acknowledgement. No mixed-vendor pipeline was required. Codex edit hooks remain subject to Codex's normal review/trust policy; this run did not configure fast edit checks.
+6. **Plugin validation:** the installed Claude plugin validator accepted the plugin and marketplace manifests. The plugin launcher reached the real CLI.
 
-The first restricted attempt could not initialize the installed Codex process. Running the live demo through approved local execution succeeded without adding permission-bypass flags to the factory.
+Native inspection reviewers independently reran tests or probes instead of relying on builder claims. No native permissions, sandbox protections or hook trust were bypassed. Distinct native session identifiers were verified for all four roles across the five merged smoke-test runs.
+
+## Independent source review
+
+The native Codex review workflow inspected the factory changes. It found two delivery issues: inspection-only probes were missing from the combined-code gate, and retry could retain an old active run association. Both were fixed, with regression tests covering integration failure and interrupted retry recovery. Historical run cleanup no longer reattaches an old candidate to a retried ticket. A follow-up review found ambiguous screenshot ownership for similarly named repos, direct-merge ticket state synchronization, and lost retry feedback. Screenshots now carry exact repository identities and are captured in separate directories; direct merges synchronize the board; retry preserves feedback. Regression tests cover all three.
+
+## Limits of the evidence
+
+The suite does not prove arbitrary project compatibility, complete semantic correctness, or distributed atomicity. Real GitHub issue/PR/evidence APIs are integration-tested with controlled responses; validation did not create external issues, PRs, releases or comments. Private work environments still need their own baseline verification and project-specific behavior/visual gates. Provider-reported costs are not a claim about account billing. Codex native hooks require normal trust review when configured.
