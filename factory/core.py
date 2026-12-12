@@ -13,7 +13,7 @@ import time
 import uuid
 
 from .agents import CLIBackend, FactoryError, PLAN, REVIEW, APPROVAL, process
-from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions, bind_test_evidence, validate_review_categories, validate_case_receipts, coverage_indices
+from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions, bind_test_evidence, validate_review_categories, validate_case_receipts, coverage_indices, format_criteria, validate_criteria, enrich_criteria, criterion_schema_view, legacy_criteria
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROTECTED = [".git*", ".factory*", ".claude/*", ".codex/*", "AGENTS.md", "CLAUDE.md",
@@ -395,7 +395,7 @@ class Factory:
                     context += '\nLocal project instructions:\n' + instruction.read_text()
 
             plan = self.agent(config, "planner", context +
-                              "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Criteria must describe final behavior, not transient git status or controller-owned commits. "
+                              "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Keep acceptance criteria short, one sentence each, at most 8. Criteria must describe final behavior, not transient git status or controller-owned commits. "
                               "Flag unresolved ambiguity. Do not change files.", workspace, run_dir / "planning", PLAN)
             write(run_dir / "plan.json", plan)
             for name, path in paths.items():
@@ -406,15 +406,16 @@ class Factory:
                 run["status"] = "needs_clarification"
                 self.save(run)
                 return run
-            test_plan = self.agent(config, 'test_planner', context + f"Specification: {json.dumps(plan)}\n"
+            test_plan = self.agent(config, 'test_planner', context + f"Specification: {json.dumps(plan)}\nCriteria IDs:\n{format_criteria(plan)}\n"
                                    "Independently assess existing tests and design a concise testing plan before implementation. Reuse sufficient coverage; never reserve artificial gaps for later roles. Cover each criterion "
-                                   "exactly once and in order; propose concrete success, failure, regression and "
+                                   "exactly once and in order using criterion_id, not copied criterion text; propose concrete success, failure, regression and "
                                    "boundary cases using this repository's real testing framework. Do not assume "
                                    "unittest/pytest or copy factory conventions. Set tests_required true for any "
                                    "code or behavior change. You may set it false only for documentation-only work "
                                    "with a concrete justification. Do not edit files.", workspace,
                                    run_dir / 'test-planning', TEST_PLAN)
             validate_coverage(test_plan['coverage'], plan)
+            enrich_criteria(test_plan['coverage'], plan)
             write(run_dir / 'test-plan.json', test_plan)
             for name, path in paths.items():
                 clean(path)
@@ -445,7 +446,7 @@ class Factory:
                 from .hooks import settings
                 # These files are outside all selected work repositories.
                 write(workspace / '.codex' / 'hooks.json', settings(min(config['check_timeout'], 300)))
-                self.agent(config, "builder", context + f"Plan:\n{json.dumps(plan)}\n"
+                self.agent(config, "builder", context + f"Plan:\n{json.dumps(plan)}\nCriteria IDs:\n{format_criteria(plan)}\n"
                            f"Configured commands: {json.dumps({n: {'checks': r['checks'], 'edit_checks': r.get('edit_checks', [])} for n,r in repos.items()})}\n"
                            "Implement the plan using your native coding harness. Run tests, inspect failures "
                            "and fix them before finishing. Use native delegation where helpful. You may add developer tests; "
@@ -467,24 +468,28 @@ class Factory:
                     raise FactoryError('A non-documentation change requires an independent test plan and authored tests')
                 run['status'] = 'testing'
                 self.save(run)
-                test_report = self.agent(config, 'tester', context + f"Specification: {json.dumps(plan)}\n"
+                test_report = self.agent(config, 'tester', context + f"Specification: {json.dumps(plan)}\nCriteria IDs:\n{format_criteria(plan)}\n"
                                          f"Independent testing plan: {json.dumps(test_plan)}\n"
                                          "You are a fresh independent tester, not the implementation agent. "
                                          "Map existing tests to the criteria first. Extend an existing module only for a concrete coverage gap; avoid duplicate fixtures and cases. If existing coverage is sufficient, leave files unchanged and use decision=existing_coverage_sufficient with named cases and reason. Use tests_added only for an actual test addition or extension, or documentation_only for a justified documentation task. "
                                          "Do not edit production code, policy or dependency files; never weaken "
                                          "existing tests to make a failure pass. Run appropriate tests and report "
                                          "failures honestly. The controller will send failures to a fresh builder. "
-                                         "Return test_files as REPO/relative/path and coverage with concrete named cases for every exact "
-                                         "specification criterion in order. Return case_refs mapping every criterion to repo, file and exact native test_id (unittest module.Class.method, pytest nodeid, or the configured custom adapter ID format). Reference controller-configured verification_commands by repo and zero-based check_index; the controller will bind actual candidate and inspection execution receipts. Never claim commands replace controller gates. For documentation-only work, test_files "
+                                         "Return test_files as REPO/relative/path and coverage with concrete named cases for every "
+                                         "specification criterion_id exactly once in order, without copying criterion text. Return case_refs mapping every criterion_id to repo, file and exact native test_id (unittest module.Class.method, pytest nodeid, or the configured custom adapter ID format). Reference controller-configured verification_commands by repo and zero-based check_index; the controller will bind actual candidate and inspection execution receipts. Never claim commands replace controller gates. For documentation-only work, test_files "
                                          "may be empty and coverage may describe manual checks. Do not commit.",
                                          workspace, stage, TEST_REPORT)
                 validate_coverage(test_report['coverage'], plan)
+                enrich_criteria(test_report['coverage'], plan)
                 for name, path in paths.items():
                     if git(path, 'rev-parse', 'HEAD') != builder_heads[name]:
                         raise FactoryError('Independent tester changed HEAD')
                 after_tests = snapshot(paths)
                 test_changes = validate_test_changes(before_tests, after_tests, repos, test_report, paths,
                                                      test_plan['tests_required'], attempt == 1)
+                if test_report['case_refs'] or test_plan['tests_required']:
+                    validate_criteria(test_report['case_refs'], plan, ordered=False)
+                enrich_criteria(test_report['case_refs'], plan)
                 verified_test_rewrites.update(full for full in test_changes if full in independent_test_hashes)
                 for full in set(test_changes) | set(test_report['test_files']):
                     independent_test_hashes[full] = after_tests[full]
@@ -575,7 +580,7 @@ class Factory:
                     write(stage / 'native-hook-receipts.json', hook_receipts)
 
                 outstanding = [d for d in run.get('note_dispositions', []) if d['disposition'] == 'rework' and not d.get('resolution')]
-                review = self.agent(config, "reviewer", context + f"Plan:\n{json.dumps(plan)}\n"
+                review = self.agent(config, "reviewer", context + f"Plan:\n{json.dumps(plan)}\nCriteria IDs:\n{format_criteria(plan)}\n"
                                     f"Diffs:\n{diff_context}\nIndependent evidence:\n{evidence_text}\n"
                                     f"Visual PNG evidence: {json.dumps(run.get('evidence', []))}\n"
                                     f"Independent testing plan/report: {json.dumps(test_plan)}\n{json.dumps(test_report)}\n"
@@ -587,8 +592,8 @@ class Factory:
                                     "Independently inspect the code and criteria. The controller has run checks; "
                                     "do not assume they prove the specification. Identify missing cases, permission "
                                     "and tenant violations, unintended writes, retry behavior and compatibility. "
-                                    "Return exactly one evidence-backed entry for each plan criterion, preserving "
-                                    "its exact text. PASS only if every criterion is met and no blocking findings. "
+                                    "Return exactly one evidence-backed entry for each plan criterion_id in order, without copying "
+                                    "criterion text. PASS only if every criterion is met and no blocking findings. "
                                     "Put release-blocking defects in blocking_findings; concrete non-blocking improvements requiring a decision in actionable_findings; and evidence, successful probes, controller mechanics and unchanged accepted design choices in information. Do not turn information into risks. Controller policy escalations are separate and cannot be downgraded. Keep findings concise and avoid repeating supplied logs. Independently rerun relevant tests or perform "
                                     "additional read-only probes with your shell tool; do not rely only on supplied logs. "
                                     "Do not change tracked files, branches or commits. Write scratch evidence only to /tmp.",
@@ -716,10 +721,19 @@ class Factory:
                 raise FactoryError("Candidate HEAD changed during verification")
 
     @staticmethod
-    def review_passes(review, plan, outstanding=()):
+    def review_passes(review, plan, outstanding=(), *, stored=False):
+        try:
+            validate_criteria(review['criteria'], plan, allow_legacy=True,
+                              stored=stored)
+        except FactoryError as exc:
+            message = str(exc)
+            if message not in review['information']:
+                review['information'].append(message)
+            return False
+        if not legacy_criteria(review['criteria']):
+            enrich_criteria(review['criteria'], plan)
         return (review['verdict'] == 'PASS' and not review['blocking_findings']
                 and all(c['met'] and c['evidence'].strip() for c in review['criteria'])
-                and [c['criterion'] for c in review['criteria']] == plan['criteria']
                 and [c['note'] for c in review['rework_checks']] == [d['note'] for d in outstanding]
                 and all(c['resolved'] and c['evidence'].strip() for c in review['rework_checks']))
 
@@ -737,12 +751,21 @@ class Factory:
         if not run.get('test_plan') or not run.get('test_report') or not run.get('approval'):
             raise FactoryError('Independent testing and approval evidence is incomplete')
         plan = read(self.state / 'runs' / run['id'] / 'plan.json')
-        validate_coverage(run['test_plan']['coverage'], plan)
-        validate_coverage(run['test_report']['coverage'], plan)
+        validate_coverage(run['test_plan']['coverage'], plan, allow_legacy=True, stored=True)
+        validate_coverage(run['test_report']['coverage'], plan, allow_legacy=True, stored=True)
         from .agents import validate
         try:
-            validate({key: run['test_report'][key] for key in TEST_REPORT['required']}, TEST_REPORT)
-            validate(run['review'], REVIEW)
+            report_view = {key: run['test_report'][key] for key in TEST_REPORT['required']}
+            review_view = dict(run['review'])
+            validate_criteria(run['review']['criteria'], plan, allow_legacy=True, stored=True)
+            refs = run['test_report']['case_refs']
+            if refs or run['test_plan']['tests_required']:
+                validate_criteria(refs, plan, ordered=False, allow_legacy=True, stored=True)
+            report_view['coverage'] = criterion_schema_view(report_view['coverage'], plan)
+            report_view['case_refs'] = criterion_schema_view(refs, plan)
+            review_view['criteria'] = criterion_schema_view(review_view['criteria'], plan)
+            validate(report_view, TEST_REPORT)
+            validate(review_view, REVIEW)
         except (ValueError, KeyError, TypeError) as exc:
             raise FactoryError('Invalid persisted verification contract') from exc
         validate_review_categories(run['review'])
@@ -759,7 +782,7 @@ class Factory:
             for full in report['test_files']:
                 if not files.get(full) or list(files[full]) != list(report.get('independent_file_hashes', {}).get(full, [])):
                     raise FactoryError('Independently verified test file hashes changed or are missing')
-            validate_case_receipts(report, report.get('native_test_evidence', []), plan['criteria'])
+            validate_case_receipts(report, report.get('native_test_evidence', []), plan['criteria'], allow_legacy=True, stored=True)
         expected_evidence = bind_test_evidence(run['test_report'], run['checks'], run['inspection_checks'])
         if run['test_report'].get('execution_evidence') != expected_evidence:
             raise FactoryError('Coverage verification execution evidence is incomplete or changed')
@@ -817,7 +840,7 @@ class Factory:
             run['integration_test_evidence'] = [{'repo': name, 'check_index': index, 'integration': receipt}
                                                 for (name, index), receipt in combined_receipts.items()]
             validate_case_receipts(run['test_report'], run['integration_test_evidence'],
-                                   read(run_dir / 'plan.json')['criteria'], phases=('integration',))
+                                   read(run_dir / 'plan.json')['criteria'], phases=('integration',), allow_legacy=True, stored=True)
             write(integration_evidence / 'test-evidence.json', run['integration_test_evidence'])
         if any(originals[n] != item['base'] for n, item in run['repos'].items()):
             plan = read(run_dir / 'plan.json')
@@ -831,8 +854,8 @@ class Factory:
                 review, assessment = cached['review'], cached['assessment']
             else:
                 combined = '\n'.join(git(paths[n], 'diff', item['base'], 'HEAD') for n, item in run['repos'].items())
-                prompt = (f"Ticket: {run['ticket']}\nPlan: {json.dumps(plan)}\nCombined diffs: {combined}\n"
-                          "Independently review combined changes. Return every criterion verbatim with met and "
+                prompt = (f"Ticket: {run['ticket']}\nPlan: {json.dumps(plan)}\nCriteria IDs:\n{format_criteria(plan)}\nCombined diffs: {combined}\n"
+                          "Independently review combined changes. Return every criterion_id exactly once in plan order, without copying criterion text, with met and "
                           "concrete evidence. Classify blocking defects in blocking_findings, actionable improvements in actionable_findings, and evidence/context in information. Controller policy escalations are separate. FAIL on blocking regressions. There are no outstanding prior "
                           "rework notes in this phase; return rework_checks=[]. Do not modify files.")
                 review = self.agent(config, 'reviewer', prompt, integration, integration_evidence / 'review', REVIEW)
@@ -848,7 +871,7 @@ class Factory:
             run.setdefault('combined_reviews', {})[key] = review
             self.save(run)
             write(integration_evidence / 'combined-review.json', review)
-            if not self.review_passes(review, plan):
+            if not self.review_passes(review, plan, stored=True):
                 raise FactoryError('Combined-code semantic review failed; nothing merged. Review: ' + json.dumps(review))
             if review['actionable_findings']:
                 if not assessment:

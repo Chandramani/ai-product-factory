@@ -1,15 +1,17 @@
 """Deterministic evidence contracts around independent native test and review sessions."""
 import fnmatch
 import hashlib
+import re
 from pathlib import Path
 
 from .errors import FactoryError
 
 TEXT = {'type': 'string', 'minLength': 1}
+CRITERION_ID = {'type': 'string', 'pattern': '^C[1-9][0-9]*$'}
 COVERAGE = {'type': 'array', 'minItems': 1, 'items': {
     'type': 'object', 'additionalProperties': False,
-    'properties': {'criterion': TEXT, 'cases': {'type': 'array', 'minItems': 1, 'items': TEXT}},
-    'required': ['criterion', 'cases'],
+    'properties': {'criterion_id': CRITERION_ID, 'cases': {'type': 'array', 'minItems': 1, 'items': TEXT}},
+    'required': ['criterion_id', 'cases'],
 }}
 TEST_PLAN = {'type': 'object', 'additionalProperties': False,
              'properties': {'tests_required': {'type': 'boolean'}, 'reason': TEXT, 'coverage': COVERAGE},
@@ -19,8 +21,8 @@ TEST_REPORT = {'type': 'object', 'additionalProperties': False,
                               'decision': {'type': 'string', 'enum': ['existing_coverage_sufficient', 'tests_added', 'documentation_only']},
                               'reason': TEXT,
                               'case_refs': {'type':'array', 'items': {'type':'object', 'additionalProperties':False,
-                                  'properties': {'criterion':TEXT, 'repo':TEXT, 'file':TEXT, 'test_id':TEXT},
-                                  'required':['criterion','repo','file','test_id']}},
+                                  'properties': {'criterion_id':CRITERION_ID, 'repo':TEXT, 'file':TEXT, 'test_id':TEXT},
+                                  'required':['criterion_id','repo','file','test_id']}},
                               'verification_commands': {'type': 'array', 'items': {
                                   'type': 'object', 'additionalProperties': False,
                                   'properties': {'repo': TEXT, 'check_index': {'type': 'integer', 'minimum': 0}},
@@ -35,9 +37,62 @@ DISPOSITIONS = {'type': 'array', 'items': {
 DEFAULT_TEST_PATHS = ['tests/*', '**/tests/*', 'test/*', '**/test/*', '**/*.test.*', '**/*.spec.*']
 
 
-def validate_coverage(coverage, plan):
-    if [c['criterion'] for c in coverage] != plan['criteria']:
-        raise FactoryError('Independent test coverage must address every plan criterion exactly once in order')
+def criterion_ids(plan):
+    return [f'C{i}' for i in range(1, len(plan['criteria']) + 1)]
+
+
+def format_criteria(plan):
+    return '\n'.join(f'{cid}: {text}' for cid, text in zip(criterion_ids(plan), plan['criteria']))
+
+
+def legacy_criteria(entries):
+    return bool(entries) and all('criterion' in e and 'criterion_id' not in e for e in entries)
+
+
+def validate_criteria(entries, plan, *, ordered=True, allow_legacy=False, stored=False):
+    """Validate IDs before enriching records; legacy text is accepted only on read."""
+    ids = criterion_ids(plan)
+    if allow_legacy and legacy_criteria(entries):
+        actual = [e['criterion'] for e in entries]
+        matches = actual == plan['criteria'] if ordered else set(actual) == set(plan['criteria'])
+        if not matches:
+            raise FactoryError('Legacy criterion text must match every plan criterion' +
+                               (' exactly once in order' if ordered else ''))
+        return
+    seen = set()
+    for index, entry in enumerate(entries):
+        cid = entry.get('criterion_id')
+        if not isinstance(cid, str) or not re.fullmatch(r'C[1-9][0-9]*', cid) or cid not in ids:
+            raise FactoryError(f'Unknown criterion ID {cid!r}')
+        if ordered and cid in seen:
+            raise FactoryError(f'Duplicate criterion ID {cid}')
+        if ordered and (index >= len(ids) or cid != ids[index]):
+            raise FactoryError(f'Out-of-order criterion ID {cid}; expected {ids[index]}')
+        seen.add(cid)
+        if stored and entry.get('criterion') != plan['criteria'][ids.index(cid)]:
+            raise FactoryError(f'Stored criterion text does not match plan.json for {cid}')
+    for cid in ids:
+        if cid not in seen:
+            raise FactoryError(f'Missing criterion ID {cid}')
+
+
+def enrich_criteria(entries, plan):
+    texts = dict(zip(criterion_ids(plan), plan['criteria']))
+    for entry in entries:
+        entry['criterion'] = texts[entry['criterion_id']]
+
+
+def criterion_schema_view(entries, plan):
+    """Normalize validated persisted records for the strict agent-output schema."""
+    if legacy_criteria(entries):
+        ids = {text: cid for cid, text in zip(criterion_ids(plan), plan['criteria'])}
+        return [{**{k: v for k, v in e.items() if k != 'criterion'},
+                 'criterion_id': ids[e['criterion']]} for e in entries]
+    return [{k: v for k, v in e.items() if k != 'criterion'} for e in entries]
+
+
+def validate_coverage(coverage, plan, *, allow_legacy=False, stored=False):
+    validate_criteria(coverage, plan, allow_legacy=allow_legacy, stored=stored)
     if any(not case.strip() for entry in coverage for case in entry['cases']):
         raise FactoryError('Coverage requires concrete named cases or verification evidence')
 
@@ -152,10 +207,9 @@ def bind_test_evidence(report, checks, inspection_checks):
     return evidence
 
 
-def validate_case_receipts(report, evidence, criteria, phases=('candidate', 'inspection')):
+def validate_case_receipts(report, evidence, criteria, phases=('candidate', 'inspection'), *, allow_legacy=False, stored=False):
     refs = report['case_refs']
-    if not refs or {r['criterion'] for r in refs} != set(criteria):
-        raise FactoryError('Every criterion requires actual executed test references')
+    validate_criteria(refs, {'criteria': criteria}, ordered=False, allow_legacy=allow_legacy, stored=stored)
     if {r['repo'] + '/' + r['file'] for r in refs} != set(report['test_files']):
         raise FactoryError('Every referenced test file must have actual executed cases')
     if {(e['repo'], e['check_index']) for e in evidence} != {(c['repo'], c['check_index']) for c in report['verification_commands']}:

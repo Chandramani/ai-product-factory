@@ -108,7 +108,7 @@ class VerificationTests(unittest.TestCase):
     def test_claimed_test_addition_requires_an_actual_change(self):
         def override(role,*args,**kwargs):
             if role=='tester':return {'test_files':['api/tests/test_health.py'], 'decision':'tests_added','reason':'Claimed addition', 'verification_commands':[{'repo':'api','check_index':0}], 'case_refs':[],
-                'coverage':[{'criterion':'Tenant-safe lookup','cases':['Health test only']} ]}
+                'coverage':[{'criterion_id':'C1','cases':['Health test only']} ]}
         self.wrap(override)
         result=self.f.run('Scoped lookup',['api'])
         self.assertEqual(result['status'],'failed')
@@ -117,7 +117,7 @@ class VerificationTests(unittest.TestCase):
     def test_missing_test_plan_coverage_stops_before_builder(self):
         def override(role,*args,**kwargs):
             if role=='test_planner':return {'tests_required':True,'reason':'Test behavior',
-                'coverage':[{'criterion':'Wrong criterion','cases':['One case']}]}
+                'coverage':[{'criterion_id':'C2','cases':['One case']}]}
         self.wrap(override)
         result=self.f.run('Scoped lookup',['api'])
         self.assertEqual(result['status'],'failed')
