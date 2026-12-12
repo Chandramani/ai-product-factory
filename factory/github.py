@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 
 from .agents import FactoryError, process
-from .core import ROOT, digest, git, write
+from .core import ROOT, digest, git, read, write
+from .messages import subject, pr_body
 
 
 def repository(value):
@@ -72,16 +73,26 @@ def publish(factory, run_id, mappings, dry_run=False):
         if code:
             raise FactoryError('PR branch push failed: ' + err.strip())
         body = Path(factory.state) / 'runs' / run_id / f'{name}-pr-body.md'
-        body.write_text('Factory change\n\n' + run['ticket'] + '\n\n'
-                        'Verification: required checks and independent review passed.\n'
-                        f"Attempt: {run.get('attempt', 1)}.\n"
-                        'Evidence remains local. This draft PR does not authorize merging or deployment.\n')
+        try:
+            default_branch = git(item['path'], 'symbolic-ref', 'refs/remotes/origin/HEAD')
+            default_branch = default_branch.removeprefix('refs/remotes/origin/')
+        except FactoryError:
+            default_branch = None
+        workflows = git(item['path'], 'ls-tree', '-r', '--name-only', item['head'],
+                        '--', '.github/workflows/')
+        roots = [factory.state, ROOT, run.get('workspace'), run.get('runtime_root')]
+        roots += [r.get(k) for r in run['repos'].values() for k in ('path', 'worktree')]
+        body.write_text(pr_body(
+            run['ticket'], read(Path(factory.state) / 'runs' / run_id / 'plan.json'),
+            run, name, config['repos'][name], plan['base'], default_branch,
+            bool(workflows), factory.provider(config, 'builder'),
+            factory.provider(config, 'reviewer'), roots))
         # Find an existing PR after a crash between creation and journaling.
         existing = json.loads(gh(['pr', 'list', '--repo', plan['github'], '--head', plan['branch'],
                                   '--state', 'open', '--json', 'url'], item['path']))
         url = existing[0]['url'] if existing else gh([
             'pr', 'create', '--repo', plan['github'], '--base', plan['base'], '--head', plan['branch'],
-            '--draft', '--title', 'factory: ' + run['ticket'].splitlines()[0][:100],
+            '--draft', '--title', subject(run['ticket']),
             '--body-file', str(body)], item['path']).strip()
         published[name] = {'url': url, 'head': plan['head'], 'github': plan['github']}
         factory.save(run)

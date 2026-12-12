@@ -138,6 +138,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(pushed.call_count,1)
         self.assertEqual(github.call_count,2)
         self.assertIn('--body-file',github.call_args.args[0])
+        args = github.call_args.args[0]
+        self.assertEqual(args[args.index('--title') + 1], 'Implement tenant-safe lookup')
+        body = Path(args[args.index('--body-file') + 1]).read_text()
+        for heading in ('What changes', 'Acceptance criteria', 'How it was verified', 'Needs human attention', 'No CI'):
+            self.assertIn('## ' + heading, body)
+        self.assertIn('This repository has no CI:', body)
+        self.assertNotIn('Stacked on', body)
+        self.assertNotIn(str(self.root), body)
+        self.assertNotIn(str(self.f.state), body)
+        self.assertNotIn('.log', body)
+
 
     def prepare_visual_pr(self):
         ticket=self.add();self.supervisor().dispatch()

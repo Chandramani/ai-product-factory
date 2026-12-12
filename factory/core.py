@@ -12,6 +12,7 @@ import shutil
 import time
 import uuid
 
+from .messages import commit_message
 from .agents import CLIBackend, FactoryError, PLAN, REVIEW, APPROVAL, process
 from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions, bind_test_evidence, validate_review_categories, validate_case_receipts, coverage_indices, format_criteria, validate_criteria, enrich_criteria, criterion_schema_view, legacy_criteria
 
@@ -521,7 +522,9 @@ class Factory:
                     git(path, "add", "--all")
                     if git(path, "diff", "--cached", "--name-only"):
                         git(path, "-c", "user.name=AI Product Factory", "-c", "user.email=factory@localhost",
-                            "commit", "-m", f"factory: {run_id} attempt {attempt}")
+                            "commit", "--cleanup=whitespace", "-m",
+                            commit_message(ticket, plan["summary"], run_id, attempt,
+                                           self.provider(config, "builder"), self.provider(config, "reviewer")))
                     item["head"] = git(path, "rev-parse", "HEAD")
                     diff = git(path, "diff", item["base"], item["head"], "--")
                     (stage / f"{name}.diff").write_text(diff + "\n")
