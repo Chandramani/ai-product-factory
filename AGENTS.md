@@ -1,6 +1,6 @@
 # Working on AI Product Factory
 
-Python 3.11+, standard library runtime only. Run `python3 -m unittest discover -s tests -v`.
+Python 3.11+, standard library runtime only. Run `python3 -m unittest discover -s tests -v`, or `python3 scripts/run_tests.py` for the same tests in parallel (about 3× faster).
 
 Keep deterministic policy in the controller; agent outputs cannot replace or modify configured checks.
 Never add permission/sandbox bypass flags. Preserve explicit approval, immutable candidate commit checks,

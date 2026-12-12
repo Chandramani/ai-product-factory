@@ -131,6 +131,11 @@ class CLIBackend:
         if name not in ("codex", "claude"):
             raise FactoryError("Provider must be codex or claude")
         self.name, self.timeout = name, timeout
+        # Only the builder may keep and resume its own session (see Factory.agent); every
+        # other role is ephemeral, so no role ever sees another role's conversation.
+        self.keep_session = False
+        self.resume_session = None
+        self.session_id = None
 
     def run(self, role, prompt, cwd, artifacts, schema=None):
         started = time.monotonic()
@@ -141,9 +146,17 @@ class CLIBackend:
         if self.name == "codex":
             with tempfile.TemporaryDirectory(prefix="factory-schema-") as td:
                 result = artifacts / f"{role}.result.txt"
-                argv = ["codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--color", "never",
-                        "--sandbox", "workspace-write" if role in ("builder", "tester") else "read-only",
-                        "--output-last-message", str(result)]
+                sandbox = "workspace-write" if role in ("builder", "tester") else "read-only"
+                if self.resume_session:
+                    # `exec resume` has no --sandbox flag; pin the sandbox through config instead of
+                    # inheriting whatever the user's own Codex config says.
+                    argv = ["codex", "exec", "resume", self.resume_session, "--json", "--skip-git-repo-check",
+                            "-c", f'sandbox_mode="{sandbox}"', "--output-last-message", str(result)]
+                else:
+                    argv = ["codex", "exec", "--json", "--skip-git-repo-check", "--color", "never",
+                            "--sandbox", sandbox, "--output-last-message", str(result)]
+                    if not self.keep_session:
+                        argv.insert(3, "--ephemeral")
                 if schema:
                     path = Path(td) / "schema.json"
                     path.write_text(json.dumps(schema))
@@ -153,7 +166,9 @@ class CLIBackend:
         else:
             tools = ("Read,Glob,Grep,Edit,Write,Bash,Agent" if role in ("builder", "tester") else
                      "Read,Glob,Grep,Bash" if role in ("reviewer", "test_planner") else "Read,Glob,Grep")
-            argv = ["claude", "-p", "--output-format", "json", "--no-session-persistence",
+            persistence = (["--resume", self.resume_session] if self.resume_session else
+                           [] if self.keep_session else ["--no-session-persistence"])
+            argv = ["claude", "-p", "--output-format", "json", *persistence,
                     "--tools", tools, "--allowedTools", tools.replace(',Bash', ''),
                     "--permission-mode", getattr(self, 'permission_mode', 'auto' if role in ('builder', 'tester', 'test_planner', 'reviewer') else 'dontAsk'),
                     "--permission-prompts", "none",
@@ -192,6 +207,7 @@ class CLIBackend:
             try:
                 data = json.loads(out)
                 usage, cost = data.get('usage', {}), data.get('total_cost_usd')
+                self.session_id = data.get('session_id') if (self.keep_session or self.resume_session) else None
             except (ValueError, AttributeError):
                 pass
         else:
@@ -200,13 +216,16 @@ class CLIBackend:
                     event = json.loads(line)
                     if event.get('type') == 'turn.completed':
                         usage = event.get('usage', {})
+                    elif event.get('type') == 'thread.started' and (self.keep_session or self.resume_session):
+                        self.session_id = event.get('thread_id')
                 except (ValueError, AttributeError):
                     continue
         metrics = {'provider': self.name, 'role': role, 'seconds': round(time.monotonic() - started, 3),
                    'input_tokens': usage.get('input_tokens', 0) + (usage.get('cache_read_input_tokens', 0) + usage.get('cache_creation_input_tokens', 0) if self.name == 'claude' else 0),
                    'cached_input_tokens': usage.get('cache_read_input_tokens', usage.get('cached_input_tokens', 0)),
                    'output_tokens': usage.get('output_tokens', 0),
-                   'cost_usd': cost, 'exit_code': code}
+                   'cost_usd': cost, 'exit_code': code,
+                   'session': 'resumed' if self.resume_session else 'fresh'}
         (artifacts / f'{role}.metrics.json').write_text(json.dumps(metrics, indent=2) + '\n')
         (artifacts / f"{role}.stdout.txt").write_text(out)
         (artifacts / f"{role}.stderr.txt").write_text(err)
