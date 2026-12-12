@@ -81,11 +81,16 @@ class MessageTests(unittest.TestCase):
 
     def test_tester_count_deduplicates_repository_cases(self):
         case = {'file': 'tests/test_x.py', 'test_id': 'X.test_a'}
+        second = {'file': 'tests/test_x.py', 'test_id': 'X.test_b'}
+        third = {'file': 'tests/test_y.py', 'test_id': 'Y.test_a'}
+        non_candidate = {'file': 'tests/test_old.py', 'test_id': 'Old.test_baseline'}
         report = {'decision': 'tests_added', 'native_test_evidence': [
-            {'repo': 'api', 'candidate': {'cases': [case, case]}},
-            {'repo': 'api', 'candidate': {'cases': [case]}},
-            {'repo': 'other', 'candidate': {'cases': [case]}}]}
-        self.assertIn('tests_added; 1 executed test cases', self.body(run={'id': 'run1', 'test_report': report}))
+            {'repo': 'api', 'candidate': {'cases': [case, case, second]},
+             'baseline': {'cases': [non_candidate]},
+             'inspection': {'cases': [non_candidate]}},
+            {'repo': 'api', 'candidate': {'cases': [case, third]}},
+            {'repo': 'other', 'candidate': {'cases': [non_candidate]}}]}
+        self.assertIn('tests_added; 3 executed test cases', self.body(run={'id': 'run1', 'test_report': report}))
         report = {'decision': 'documentation_only'}
         body = self.body(run={'id': 'run1', 'test_report': report})
         self.assertIn('documentation_only; 0 executed test cases', body)

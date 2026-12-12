@@ -27,9 +27,10 @@ def _public_text(value, local_roots):
     for root in sorted({str(p) for p in local_roots if p}, key=len, reverse=True):
         text = re.sub(re.escape(root) + r"(?:[/\\][^\s`<>\"']*)?", '[local]', text)
     text = re.sub(r"file://[^\s`<>\"']+|~[/\\][^\s`<>\"']+", '[local]', text)
-    # Do not export absolute filesystem paths, even when supplied in task prose.
-    # Preserve URLs, relative repository paths and configured placeholders.
-    text = re.sub(r'(?<![\w:/])(?:[A-Za-z]:[\\/]|/)[^\s`<>\"\']+', '[local]', text)
+    # Scrub common local roots without treating API routes as filesystem paths.
+    # Other workspace locations are covered by the controller's local_roots.
+    text = re.sub(r'(?<![\w:/])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|private|var)(?:/|\b))'
+                  r'[^\s`<>\"\']*', '[local]', text)
     return text
 
 
@@ -76,8 +77,9 @@ def pr_body(ticket, plan, run, repo, repo_config, base, default_branch,
     for entry in run.get('note_dispositions', []):
         if entry['disposition'] in ('accepted_risk', 'follow_up'):
             attention.append(f"{entry['disposition']}: {entry['note']} — {entry.get('reason', '')}")
-            disposition_risks.add('Actionable review disposition requires acknowledgement: ' + entry['note'])
-    attention.extend(r for r in run.get('risks', []) if r not in disposition_risks)
+            disposition_risks.add(line(entry['note']))
+            disposition_risks.add(line('Actionable review disposition requires acknowledgement: ' + entry['note']))
+    attention.extend(r for r in run.get('risks', []) if line(r) not in disposition_risks)
     attention = list(dict.fromkeys(line(r) for r in attention if str(r).strip()))
     lines += ['', '## Needs human attention', '']
     lines += ['- ' + r for r in attention] if attention else ['None']
