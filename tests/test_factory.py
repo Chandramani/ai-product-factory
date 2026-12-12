@@ -109,9 +109,9 @@ class FactoryTests(unittest.TestCase):
         for role in ('test_planner', 'builder'):
             self.assertIn('"summary": "Scoped lookup"', prompts[role])
 
-    def test_invalid_change_summary_stops_before_test_planning(self):
+    def test_missing_or_blank_change_summary_stops_before_test_planning(self):
         scripted_run = self.backend.run
-        for value in (None, '', '   ', 'x' * 401, 'Update factory/messages.py. Improve readability.'):
+        for value in (None, '', '   '):
             with self.subTest(value=value):
                 self.backend.calls.clear()
 
@@ -136,15 +136,54 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual(self.backend.calls, ['planner'])
                 self.assertFalse((self.f.state / 'runs' / run['id'] / 'plan.json').exists())
 
-    def test_change_summary_validator_rejects_implementation_references(self):
+    def scripted_summaries(self, *summaries):
+        """The planner returns these change_summary values in turn; other roles are unchanged."""
+        scripted_run, queue, prompts = self.backend.run, list(summaries), []
+
+        def run(role, prompt, cwd, artifacts, schema=None):
+            result = scripted_run(role, prompt, cwd, artifacts, schema)
+            if role == 'planner':
+                prompts.append(prompt)
+                result['change_summary'] = queue.pop(0)
+            return result
+        self.backend.run = run
+        return prompts
+
+    def test_rejected_change_summary_is_asked_again_once(self):
+        prompts = self.scripted_summaries('Update factory/messages.py for readers.',
+                                          'Pull requests read better for reviewers.')
+        run = self.run_ticket()
+        self.assertNotEqual(run['status'], 'failed', run)
+        self.assertEqual(self.backend.calls[:3], ['planner', 'planner', 'test_planner'])
+        self.assertIn("code reference ('factory/messages.py')", prompts[1])
+        plan = read(self.f.state / 'runs' / run['id'] / 'plan.json')
+        self.assertEqual(plan['change_summary'], 'Pull requests read better for reviewers.')
+        self.assertNotIn('change_summary_note', run)
+
+    def test_twice_rejected_change_summary_falls_back_without_failing_the_run(self):
+        self.scripted_summaries('Update `change_text`.', 'Edit messages.py now.')
+        run = self.run_ticket()
+        self.assertNotEqual(run['status'], 'failed', run)
+        self.assertEqual(self.backend.calls.count('planner'), 2)
+        plan = read(self.f.state / 'runs' / run['id'] / 'plan.json')
+        self.assertEqual(plan['change_summary'], 'Scoped lookup')  # first sentence of the spec
+        self.assertIn('rejected twice', run['change_summary_note'])
+        report = (self.f.state / 'runs' / run['id'] / 'report.md').read_text()
+        self.assertIn('## Change summary', report)
+
+    def test_change_summary_validator_allows_prose_and_catches_code_references(self):
         from factory.core import validate_change_summary
         for text in ('x' * 401, '', '  ', 'Update factory/messages.py.',
                      r'Update factory\messages.py.', 'Update messages.py:23.',
-                     'See line 23.', 'Update `change_text`.'):
-            with self.subTest(text=text), self.assertRaises(FactoryError):
-                validate_change_summary(text)
-        validate_change_summary('x' * 400)
-        validate_change_summary('Users see clearer changes. Operators can review them faster.')
+                     'Edit messages.py now.', 'Update `change_text`.', 'Touches src/atrm/tools today.'):
+            with self.subTest(text=text):
+                self.assertTrue(validate_change_summary(text))
+        for text in ('x' * 400, 'Users see clearer changes. Operators can review them faster.',
+                     'Each check shows a pass/fail line, e.g. for operators.',
+                     'Works with Node.js and/or Python; the CI/CD notice is unchanged.',
+                     'Runs at 10:30, as line 23 of the contract requires.'):
+            with self.subTest(text=text):
+                self.assertEqual(validate_change_summary(text), '')
 
     def test_builder_cannot_commit_candidate(self):
         scripted_run = self.backend.run

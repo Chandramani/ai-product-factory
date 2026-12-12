@@ -25,13 +25,24 @@ DEFAULT_PROTECTED = [".git*", ".factory*", ".claude/*", ".codex/*", "AGENTS.md",
                      "**/pyproject.toml", "**/security/*", "*.sql", "**/*.sql", "factory/*", "**/factory/*"]
 
 
+FILE_EXTENSIONS = ('py|pyi|md|rst|json|jsonl|toml|yaml|yml|ini|cfg|txt|csv|sh|js|mjs|cjs|ts|tsx|jsx|'
+                   'go|rs|java|kt|rb|cs|php|sql|html|css|scss|lock|env|xml')
+# Code references, not ordinary prose: "pass/fail", "and/or", "e.g.", "Node.js" and "at 10:30" pass.
+CODE_REFERENCE = re.compile(
+    r'`[^`]+`'                                                   # a backticked identifier
+    rf'|(?<![\w.])[a-z0-9_][\w-]*\.(?:{FILE_EXTENSIONS})\b'          # messages.py (lowercase name)
+    rf'|[\w.-]+[/\\][\w./\\-]*\.(?:{FILE_EXTENSIONS})\b'           # factory/messages.py
+    r'|\w[\w.-]*[/\\][\w.-]+[/\\][\w.-]+')                          # src/atrm/tools: two separators
+
+
 def validate_change_summary(text):
-    """Keep public change prose bounded and free of implementation references."""
-    if not isinstance(text, str) or not text.strip() or len(text) > 400:
-        raise FactoryError('change_summary must be non-empty and at most 400 characters')
-    if re.search(r'\w[/\\]\w|\b[\w-]+\.[A-Za-z][\w]*\b|\b\S+:\d+\b|\bline\s+\d+\b|`[^`]+`',
-                 text, re.IGNORECASE):
-        raise FactoryError('change_summary must not contain paths or implementation references')
+    """Keep public change prose bounded and free of code references; returns a reason or ''."""
+    if not isinstance(text, str) or not text.strip():
+        return 'it is empty'
+    if len(text) > 400:
+        return f'it is {len(text)} characters; the limit is 400'
+    match = CODE_REFERENCE.search(text)
+    return f'it contains a code reference ({match.group(0)!r})' if match else ''
 
 
 def read(path):
@@ -301,6 +312,8 @@ class Factory:
             missing = [n for n, c in run['verification_config'].items() if c['evals'] == 0]
             if missing:
                 lines += ['', 'No separate project eval commands configured for: ' + ', '.join(missing) + '. Independent coverage verification still uses the required test suite.']
+        if run.get("change_summary_note"):
+            lines += ["", "## Change summary", "", run["change_summary_note"]]
         lines += ["", "## Escalations", ""] + [f"- {r}" for r in run.get("risks", [])]
         if 'policy_escalations' in run:
             lines += ['', '## Controller policy escalations', ''] + [f'- {r}' for r in run['policy_escalations']]
@@ -408,7 +421,24 @@ class Factory:
                               "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Criteria must describe final behavior, not transient git status or controller-owned commits. "
                               "Keep summary as the builder's detailed specification. Provide change_summary as 2–3 plain sentences saying what changes for a user or operator and why, at most 400 characters, with no file paths, line numbers, function or field names. "
                               "Flag unresolved ambiguity. Do not change files.", workspace, run_dir / "planning", PLAN)
-            validate_change_summary(plan["change_summary"])
+            problem = validate_change_summary(plan["change_summary"])
+            if problem:
+                # The summary is for people reading commits and PRs: ask once more, then fall back
+                # rather than fail a run over wording.
+                retry = self.agent(config, "planner", context +
+                                   f"Your previous plan was: {json.dumps(plan)}\n"
+                                   f"Its change_summary was rejected because {problem}. Return the same plan "
+                                   "with only change_summary rewritten: 2–3 plain sentences for a user or operator, "
+                                   "at most 400 characters, with no file paths, file names, line references or "
+                                   "code identifiers. Do not change files.",
+                                   workspace, run_dir / "planning-summary", PLAN)
+                second = validate_change_summary(retry["change_summary"])
+                if second:
+                    plan["change_summary"] = change_text({"summary": plan["summary"]})
+                    run["change_summary_note"] = (f"The planner's summary was rejected twice ({problem}; then {second}); "
+                                                  "the first sentence of the specification is used instead.")
+                else:
+                    plan["change_summary"] = retry["change_summary"]
             write(run_dir / "plan.json", plan)
             for name, path in paths.items():
                 clean(path)
