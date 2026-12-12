@@ -395,7 +395,7 @@ class Factory:
                     context += '\nLocal project instructions:\n' + instruction.read_text()
 
             plan = self.agent(config, "planner", context +
-                              "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Keep acceptance criteria short, one sentence each, at most 8. Criteria must describe final behavior, not transient git status or controller-owned commits. "
+                              "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Criteria must describe final behavior, not transient git status or controller-owned commits. "
                               "Flag unresolved ambiguity. Do not change files.", workspace, run_dir / "planning", PLAN)
             write(run_dir / "plan.json", plan)
             for name, path in paths.items():
