@@ -2,12 +2,13 @@ import subprocess
 import ast
 import inspect
 import sys
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import factory.messages as messages
-from factory.messages import commit_message, pr_body, subject
+from factory.messages import change_text, commit_message, pr_body, subject
 
 
 class MessageTests(unittest.TestCase):
@@ -56,7 +57,7 @@ class MessageTests(unittest.TestCase):
     def test_sections_verdicts_checks_and_footer(self):
         body = self.body(base='feature/x')
         headings = ['## What changes', '## Acceptance criteria', '## How it was verified',
-                    '## Needs human attention', '## Stacked PR', '## No CI', '<details>', 'Run: run1']
+                    '## Needs human attention', '## Stacked PR', '## No CI', '<summary>Original ticket</summary>', 'Run: run1']
         indices = [body.index(h) for h in headings]
         self.assertEqual(indices, sorted(indices))
         for expected in ['First — met: Inspected behavior', 'Second — not-met:',
@@ -69,6 +70,93 @@ class MessageTests(unittest.TestCase):
         self.assertNotIn('x' * 241, body)
         self.assertNotIn('999', body)
         self.assertIn('## Needs human attention\n\nNone\n', body)
+
+    def test_change_summary_and_legacy_fallback(self):
+        plan = {'summary': 'Builder implementation notes. More details.',
+                'change_summary': 'Reviews are easier to read. Operators see the reason for each change.',
+                'criteria': []}
+        body = self.body(plan=plan)
+        self.assertIn('## What changes\n\n' + plan['change_summary'], body)
+        self.assertNotIn(plan['summary'], body)
+        message = commit_message('Add X', change_text(plan), 'run1', 1, 'claude', 'codex')
+        self.assertEqual(' '.join(message.split('\n\n')[1].split()), plan['change_summary'])
+        self.assertNotIn(plan['summary'], message)
+        for summary, expected in [('First sentence. More details.', 'First sentence.'),
+                                  ('Why? More.', 'Why?'), ('Done! More.', 'Done!'),
+                                  ('Support v1.2 releases. More.', 'Support v1.2 releases.'),
+                                  ('x' * 401, 'x' * 400), ('Short', 'Short')]:
+            with self.subTest(summary=summary):
+                legacy = {'summary': summary, 'criteria': []}
+                self.assertEqual(change_text(legacy), expected)
+                self.assertIn('## What changes\n\n' + expected + '\n', self.body(plan=legacy))
+        self.assertEqual(change_text({'summary': 'Legacy. More.', 'change_summary': '  '}), 'Legacy.')
+
+    def test_compact_criteria_and_disclosure(self):
+        criteria = ['First sentence. ' + 'Extra detail ' * 50, 'z' * 200 + '. More.']
+        run = {'id': 'run1', 'review': {'criteria': [
+            {'criterion_id': 'C1', 'met': True, 'evidence': 'Only collapsed evidence'},
+            {'criterion_id': 'C2', 'met': False, 'evidence': 'e' * 300}]}}
+        body = self.body(plan={'summary': 'Summary', 'criteria': criteria}, run=run)
+        visible = re.sub(r'<details>.*?</details>', '', body, flags=re.DOTALL)
+        self.assertIn('1 of 2 met', visible)
+        self.assertIn('- First sentence. — met\n', visible)
+        self.assertNotIn('Only collapsed evidence', visible)
+        self.assertIn('- ' + 'z' * 160 + ' — not-met: ' + 'e' * 160 + '\n', visible)
+        self.assertNotIn('e' * 161, visible)
+        self.assertIn('<summary>Full acceptance criteria and evidence</summary>', body)
+        self.assertIn(criteria[0], body)
+        self.assertIn('e' * 240, body)
+
+    def test_disclosure_escapes_closing_tags_and_scrubs_evidence(self):
+        body = self.body(run={'id': 'run1', 'review': {'criteria': [
+            {'criterion_id': 'C1', 'met': True,
+             'evidence': '</DETAILS > /tmp/private/evidence.txt /home/user/log /api/v1'}]}})
+        self.assertEqual(body.count('</details>'), 2)
+        self.assertIn('&lt;&#47;details&gt; [local]', body)
+        self.assertNotIn('/tmp/private', body)
+        self.assertNotIn('/home/user', body)
+        self.assertIn('/api/v1', body)
+
+    def test_representative_pr_visible_text_is_bounded(self):
+        criteria = [('Criterion ' + str(i) + ' ' + 'user behavior ' * 20 + '. More detail. ' * 20)
+                    for i in range(1, 14)]
+        run = {'id': 'run1', 'review': {'criteria': [
+            {'criterion_id': f'C{i}', 'met': i > 3, 'evidence': 'Evidence ' * 100}
+            for i in range(1, 14)]},
+            'checks': [{'repo': 'api', 'kind': 'checks', 'exit_code': 0, 'seconds': 1.25},
+                       {'repo': 'api', 'kind': 'evals', 'exit_code': 0, 'seconds': 0.5}],
+            'risks': ['Operators should review the updated wording.',
+                      'Legacy plans use a shortened description.']}
+        body = self.body(ticket='Original ticket ' * 1000,
+                         plan={'summary': 'Builder notes ' * 100,
+                               'change_summary': 'Reviews are concise. Operators can scan changes faster.',
+                               'criteria': criteria}, run=run)
+        visible = re.sub(r'<details>.*?</details>', '', body, flags=re.DOTALL)
+        self.assertIn('10 of 13 met', visible)
+        self.assertIn('— not-met: ' + ('Evidence ' * 100)[:160], visible)
+        self.assertLess(len(visible), 4000)
+        self.assertEqual(body.count('<details>'), 2)
+        for verdict in run['review']['criteria']:
+            verdict['met'] = True
+        self.assertIn('13 of 13 met', self.body(
+            plan={'summary': 'Summary', 'criteria': criteria}, run=run))
+
+    def test_command_templates_quote_only_whitespace_arguments(self):
+        command = ['{python}', '-m', 'unittest', 'discover', '-s', 'tests', '-v']
+        body = self.body(repo_config={'checks': [command, ['tool', 'two  words', '--flag={value}']]})
+        self.assertIn('`{python} -m unittest discover -s tests -v`', body)
+        self.assertIn("`tool 'two  words' --flag={value}`", body)
+        self.assertEqual(messages._display('{python} -m unittest'), '{python} -m unittest')
+
+    def test_inspection_states_are_repository_specific(self):
+        for checks, expected in [([], 'not applicable'),
+                                 ([{'repo': 'other', 'exit_code': 1}], 'not applicable'),
+                                 ([{'repo': 'api', 'exit_code': 0}] * 2, 'pass'),
+                                 ([{'repo': 'api', 'exit_code': 0}, {'repo': 'api', 'exit_code': 1}], 'fail'),
+                                 ([{'repo': 'api'}], 'fail')]:
+            with self.subTest(checks=checks):
+                self.assertIn('Independent inspection: ' + expected,
+                              self.body(run={'id': 'run1', 'inspection_checks': checks}))
 
     def test_conditional_notices(self):
         self.assertNotIn('Stacked on', self.body())
@@ -94,7 +182,7 @@ class MessageTests(unittest.TestCase):
         report = {'decision': 'documentation_only'}
         body = self.body(run={'id': 'run1', 'test_report': report})
         self.assertIn('documentation_only; 0 executed test cases', body)
-        self.assertIn('Independent inspection: fail', body)
+        self.assertIn('Independent inspection: not applicable', body)
 
     def test_attention_deduplicates_and_redacts_paths(self):
         run = {'id': 'run1', 'policy_escalations': ['api: protected path tests/test_x.py', 'api: size flag'],
@@ -113,7 +201,7 @@ class MessageTests(unittest.TestCase):
         self.assertNotIn('/home/user', body)
         self.assertNotIn('/unknown/private', body)
         self.assertNotIn('~/private', body)
-        self.assertEqual(body.count('</details>'), 1)
+        self.assertEqual(body.count('</details>'), 2)
         self.assertIn('&lt;&#47;details&gt;', body)
 
     def test_missing_criterion_review_still_lists_criterion(self):
