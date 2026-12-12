@@ -87,6 +87,32 @@ class FactoryTests(unittest.TestCase):
         self.assertTrue((api / 'README.md').exists())
         self.assertNotIn('raise NotImplementedError', (web / 'app.py').read_text())
         with self.assertRaises(FactoryError): self.f.merge(run['id'], accept_risk=True)
+    def test_candidate_commit_message(self):
+        cfg = self.f.config()
+        cfg['providers'] = {'builder': 'claude', 'reviewer': 'codex'}
+        write(self.f.config_path, cfg)
+        run = self.run_ticket()
+        self.assertEqual(run['status'], 'awaiting_approval', run)
+        message = git(self.root / 'api', 'log', '-1', '--format=%B', run['repos']['api']['head'])
+        self.assertTrue(message.startswith('Implement tenant-safe lookup\n\nScoped lookup\n\n'))
+        self.assertIn(f"Factory-Run: {run['id']}\nFactory-Attempt: 1\nFactory-Builder: claude\nFactory-Reviewer: codex", message)
+        self.assertNotIn(f"factory: {run['id']} attempt", message)
+
+    def test_builder_cannot_commit_candidate(self):
+        scripted_run = self.backend.run
+
+        def builder_commits(role, prompt, cwd, artifacts, schema=None):
+            result = scripted_run(role, prompt, cwd, artifacts, schema)
+            if role == 'builder':
+                self.commit(next(Path(cwd).glob('*/app.py')).parent, 'Unauthorized builder commit')
+            return result
+
+        self.backend.run = builder_commits
+        run = self.run_ticket()
+        self.assertEqual(run['status'], 'failed', run)
+        self.assertIn('Builder changed HEAD', run['error'])
+        self.assertNotIn('reviewer', self.backend.calls)
+
     def test_failed_checks_retry_but_never_review_or_merge(self):
         self.backend.fail_build = True
         run = self.run_ticket()
