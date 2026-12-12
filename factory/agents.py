@@ -66,11 +66,12 @@ PLAN = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "summary": {"type": "string"},
+        "change_summary": {"type": "string", "minLength": 1},
         "criteria": {"type": "array", "minItems": 1, "items": {"type": "string"}},
         "risks": {"type": "array", "items": {"type": "string"}},
         "needs_clarification": {"type": "boolean"},
     },
-    "required": ["summary", "criteria", "risks", "needs_clarification"],
+    "required": ["summary", "change_summary", "criteria", "risks", "needs_clarification"],
 }
 REVIEW = {
     "type": "object", "additionalProperties": False,

@@ -22,7 +22,7 @@ class ScriptedBackend:
     def run(self, role, prompt, cwd, artifacts, schema=None):
         self.calls.append(role)
         if role == 'planner':
-            return {'summary':'Scoped lookup', 'criteria':['Tenant-safe lookup'], 'risks':[], 'needs_clarification':self.clarify}
+            return {'summary':'Scoped lookup', 'change_summary':'Users can search within their tenant. This keeps other tenants private.', 'criteria':['Tenant-safe lookup'], 'risks':[], 'needs_clarification':self.clarify}
         if role == 'test_planner':
             return {'tests_required':True, 'reason':'Verify tool boundaries independently',
                     'coverage':[{'criterion_id':'C1','cases':['Matches within tenant','Cannot read other tenants']}]}
@@ -88,15 +88,63 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn('raise NotImplementedError', (web / 'app.py').read_text())
         with self.assertRaises(FactoryError): self.f.merge(run['id'], accept_risk=True)
     def test_candidate_commit_message(self):
+        scripted_run = self.backend.run
+        prompts = {}
+
+        def capture_prompt(role, prompt, *args, **kwargs):
+            prompts[role] = prompt
+            return scripted_run(role, prompt, *args, **kwargs)
+
+        self.backend.run = capture_prompt
         cfg = self.f.config()
         cfg['providers'] = {'builder': 'claude', 'reviewer': 'codex'}
         write(self.f.config_path, cfg)
         run = self.run_ticket()
         self.assertEqual(run['status'], 'awaiting_approval', run)
         message = git(self.root / 'api', 'log', '-1', '--format=%B', run['repos']['api']['head'])
-        self.assertTrue(message.startswith('Implement tenant-safe lookup\n\nScoped lookup\n\n'))
+        self.assertTrue(message.startswith('Implement tenant-safe lookup\n\nUsers can search within their tenant. This keeps other tenants private.\n\n'))
+        self.assertNotIn('Scoped lookup', message)
         self.assertIn(f"Factory-Run: {run['id']}\nFactory-Attempt: 1\nFactory-Builder: claude\nFactory-Reviewer: codex", message)
         self.assertNotIn(f"factory: {run['id']} attempt", message)
+        for role in ('test_planner', 'builder'):
+            self.assertIn('"summary": "Scoped lookup"', prompts[role])
+
+    def test_invalid_change_summary_stops_before_test_planning(self):
+        scripted_run = self.backend.run
+        for value in (None, '', '   ', 'x' * 401, 'Update factory/messages.py. Improve readability.'):
+            with self.subTest(value=value):
+                self.backend.calls.clear()
+
+                def invalid_plan(role, prompt, cwd, artifacts, schema=None):
+                    result = scripted_run(role, prompt, cwd, artifacts, schema)
+                    if role == 'planner':
+                        self.assertIn('change_summary', prompt)
+                        self.assertIn('2–3 plain sentences', prompt)
+                        self.assertIn('at most 400 characters', prompt)
+                        self.assertIn('no file paths, line numbers', prompt)
+                        self.assertIn('function or field names', prompt)
+                        if value is None:
+                            del result['change_summary']
+                        else:
+                            result['change_summary'] = value
+                    return result
+
+                self.backend.run = invalid_plan
+                run = self.run_ticket()
+                self.assertEqual(run['status'], 'failed', run)
+                self.assertTrue(run['error'])
+                self.assertEqual(self.backend.calls, ['planner'])
+                self.assertFalse((self.f.state / 'runs' / run['id'] / 'plan.json').exists())
+
+    def test_change_summary_validator_rejects_implementation_references(self):
+        from factory.core import validate_change_summary
+        for text in ('x' * 401, '', '  ', 'Update factory/messages.py.',
+                     r'Update factory\messages.py.', 'Update messages.py:23.',
+                     'See line 23.', 'Update `change_text`.'):
+            with self.subTest(text=text), self.assertRaises(FactoryError):
+                validate_change_summary(text)
+        validate_change_summary('x' * 400)
+        validate_change_summary('Users see clearer changes. Operators can review them faster.')
 
     def test_builder_cannot_commit_candidate(self):
         scripted_run = self.backend.run

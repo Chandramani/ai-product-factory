@@ -12,7 +12,7 @@ import shutil
 import time
 import uuid
 
-from .messages import commit_message
+from .messages import change_text, commit_message
 from .agents import CLIBackend, FactoryError, PLAN, REVIEW, APPROVAL, process
 from .verification import TEST_PLAN, TEST_REPORT, validate_coverage, snapshot, validate_test_changes, note_dispositions, bind_test_evidence, validate_review_categories, validate_case_receipts, coverage_indices, format_criteria, validate_criteria, enrich_criteria, criterion_schema_view, legacy_criteria
 
@@ -23,6 +23,15 @@ DEFAULT_PROTECTED = [".git*", ".factory*", ".claude/*", ".codex/*", "AGENTS.md",
                      "*lock*", "package.json", "pyproject.toml", "requirements*", "tests/*",
                      "**/tests/*", "evals/*", "evaluations/*", "infra/*", "Dockerfile*", ".env*", "**/.env*", "*.pem", "*.key", "**/package.json",
                      "**/pyproject.toml", "**/security/*", "*.sql", "**/*.sql", "factory/*", "**/factory/*"]
+
+
+def validate_change_summary(text):
+    """Keep public change prose bounded and free of implementation references."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 400:
+        raise FactoryError('change_summary must be non-empty and at most 400 characters')
+    if re.search(r'\w[/\\]\w|\b[\w-]+\.[A-Za-z][\w]*\b|\b\S+:\d+\b|\bline\s+\d+\b|`[^`]+`',
+                 text, re.IGNORECASE):
+        raise FactoryError('change_summary must not contain paths or implementation references')
 
 
 def read(path):
@@ -397,7 +406,9 @@ class Factory:
 
             plan = self.agent(config, "planner", context +
                               "Read the repositories. Produce a concise bounded plan with observable acceptance criteria and risks. Criteria must describe final behavior, not transient git status or controller-owned commits. "
+                              "Keep summary as the builder's detailed specification. Provide change_summary as 2–3 plain sentences saying what changes for a user or operator and why, at most 400 characters, with no file paths, line numbers, function or field names. "
                               "Flag unresolved ambiguity. Do not change files.", workspace, run_dir / "planning", PLAN)
+            validate_change_summary(plan["change_summary"])
             write(run_dir / "plan.json", plan)
             for name, path in paths.items():
                 clean(path)
@@ -523,7 +534,7 @@ class Factory:
                     if git(path, "diff", "--cached", "--name-only"):
                         git(path, "-c", "user.name=AI Product Factory", "-c", "user.email=factory@localhost",
                             "commit", "--cleanup=whitespace", "-m",
-                            commit_message(ticket, plan["summary"], run_id, attempt,
+                            commit_message(ticket, change_text(plan), run_id, attempt,
                                            self.provider(config, "builder"), self.provider(config, "reviewer")))
                     item["head"] = git(path, "rev-parse", "HEAD")
                     diff = git(path, "diff", item["base"], item["head"], "--")

@@ -6,11 +6,29 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from factory.agents import CLIBackend, FactoryError, PLAN, process
+from factory.agents import CLIBackend, FactoryError, PLAN, process, validate
 
-PLAN_VALUE = {'summary':'Small change','criteria':['Works'],'risks':[],'needs_clarification':False}
+PLAN_VALUE = {'summary':'Small change','change_summary':'Users can see the change. It makes work easier.','criteria':['Works'],'risks':[],'needs_clarification':False}
 
 class AdapterTests(unittest.TestCase):
+    def test_plan_requires_nonblank_change_summary(self):
+        validate(PLAN_VALUE, PLAN)
+        self.assertIn('summary', PLAN['required'])
+        self.assertIn('change_summary', PLAN['required'])
+        without_specification = dict(PLAN_VALUE)
+        del without_specification['summary']
+        with self.assertRaises(ValueError):
+            validate(without_specification, PLAN)
+        for value in (None, '', '   '):
+            with self.subTest(value=value):
+                plan = dict(PLAN_VALUE)
+                if value is None:
+                    del plan['change_summary']
+                else:
+                    plan['change_summary'] = value
+                with self.assertRaises(ValueError):
+                    validate(plan, PLAN)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
