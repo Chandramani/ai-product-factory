@@ -57,6 +57,33 @@ class AdapterTests(unittest.TestCase):
         finally:
             agents._cancelled.clear()
 
+    def test_criterion_id_schemas_require_ids_and_enforce_pattern(self):
+        from factory.agents import REVIEW, validate
+        from factory.verification import COVERAGE, TEST_REPORT
+        schemas = [COVERAGE['items'], TEST_REPORT['properties']['case_refs']['items'],
+                   REVIEW['properties']['criteria']['items']]
+        for schema in schemas:
+            self.assertNotIn('criterion', schema['properties'])
+            self.assertIn('criterion_id', schema['required'])
+            self.assertEqual(schema['properties']['criterion_id']['pattern'], '^C[1-9][0-9]*$')
+            for cid in ['C1', 'C13', 'C100']:
+                validate(cid, schema['properties']['criterion_id'])
+            for cid in ['C0', 'C01', 'c1', '1', 'C1 ', 'C1x', 'C1\\n', 'C1\n']:
+                with self.subTest(cid=cid), self.assertRaisesRegex(ValueError, 'Invalid criterion ID'):
+                    validate(cid, schema['properties']['criterion_id'])
+        with self.assertRaises(ValueError):
+            validate([{'criterion': 'Shortened', 'cases': ['Case']}], COVERAGE)
+        validate([{'criterion_id': 'C1', 'cases': ['Case']}], COVERAGE)
+        review = {'verdict': 'PASS', 'criteria': [
+            {'criterion_id': 'C1', 'met': True, 'evidence': 'Inspected behavior'}],
+            'blocking_findings': [], 'actionable_findings': [], 'information': [], 'rework_checks': []}
+        validate(review, REVIEW)
+        review['criteria'][0] = {'criterion': 'Shortened', 'met': True, 'evidence': 'Inspected behavior'}
+        with self.assertRaises(ValueError):
+            validate(review, REVIEW)
+        with self.assertRaisesRegex(ValueError, 'Missing criterion ID C1'):
+            validate([], COVERAGE)
+
     def test_timeout_stops_process(self):
         with self.assertRaisesRegex(FactoryError, 'exceeded'):
             process([sys.executable,'-c','import time; time.sleep(10)'],self.path,timeout=0.05)

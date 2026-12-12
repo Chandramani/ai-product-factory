@@ -1,6 +1,7 @@
 """Native CLI adapters. No SDK, API key handling, or permission bypass flags."""
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import shlex
@@ -12,7 +13,7 @@ import tempfile
 
 
 from .errors import FactoryError
-from .verification import DISPOSITIONS
+from .verification import DISPOSITIONS, CRITERION_ID
 
 
 _process_lock = threading.RLock()
@@ -77,9 +78,9 @@ REVIEW = {
         "verdict": {"type": "string", "enum": ["PASS", "FAIL"]},
         "criteria": {"type": "array", "minItems": 1, "items": {
             "type": "object", "additionalProperties": False,
-            "properties": {"criterion": {"type": "string"}, "met": {"type": "boolean"},
+            "properties": {"criterion_id": CRITERION_ID, "met": {"type": "boolean"},
                            "evidence": {"type": "string"}},
-            "required": ["criterion", "met", "evidence"],
+            "required": ["criterion_id", "met", "evidence"],
         }},
         "blocking_findings": {"type": "array", "items": {"type": "string"}},
         "actionable_findings": {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -230,6 +231,8 @@ def validate(value, schema):
         raise ValueError('Integer below minimum')
     if kind == "string" and len(value.strip()) < schema.get("minLength", 0):
         raise ValueError("Required text must not be empty")
+    if kind == "string" and "pattern" in schema and not re.fullmatch(schema["pattern"], value):
+        raise ValueError(f"Invalid criterion ID {value!r}: expected {schema['pattern']}")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError("Unexpected enum value")
     if kind == "object":
@@ -239,6 +242,8 @@ def validate(value, schema):
             validate(item, schema["properties"][key])
     if kind == "array":
         if len(value) < schema.get("minItems", 0):
+            if "criterion_id" in schema.get("items", {}).get("properties", {}):
+                raise ValueError("Missing criterion ID C1")
             raise ValueError("Empty required array")
         for item in value:
             validate(item, schema["items"])

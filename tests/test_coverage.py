@@ -30,8 +30,8 @@ class CoverageTests(unittest.TestCase):
                 return {'decision': 'existing_coverage_sufficient', 'reason': 'Existing independent boundary cases cover every criterion',
                         'test_files': ['api/tests/test_boundary.py'],
                         'verification_commands': [{'repo': 'api', 'check_index': 0}],
-                        'case_refs':[{'criterion':'Tenant-safe lookup','repo':'api','file':'tests/test_boundary.py','test_id':'test_boundary.Boundary.test_isolation'}],
-                        'coverage': [{'criterion': 'Tenant-safe lookup', 'cases': ['tests/test_boundary.py::Boundary.test_isolation', 'tests/test_boundary.py::Boundary.test_match']}]}
+                        'case_refs':[{'criterion_id':'C1','repo':'api','file':'tests/test_boundary.py','test_id':'test_boundary.Boundary.test_isolation'}],
+                        'coverage': [{'criterion_id': 'C1', 'cases': ['tests/test_boundary.py::Boundary.test_isolation', 'tests/test_boundary.py::Boundary.test_match']}]}
             result = original(role, prompt, cwd, *args, **kwargs)
             if role == 'builder':
                 (Path(cwd)/'api/tests/test_boundary.py').write_text(BOUNDARY)
