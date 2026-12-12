@@ -230,6 +230,16 @@ Read commands such as `board` and `metrics` work while the supervisor runs. Muta
 
 Default limits are two build attempts, 500 changed lines and bounded agent/check timeouts. Local configuration can set `agent_timeout`, `check_timeout`, `max_attempts`, `max_diff_lines`, `max_hook_stops` and `max_agent_budget_usd` (Claude-reported budget support). Changing policy invalidates approval for existing runs.
 
+### Reuse that saves time
+
+Three settings let a run reuse work. None of them shares one role's conversation or reasoning with another role.
+
+- **`baseline_cache_hours`** (default 24; 0 turns it off). A passing baseline for the same repository commit, setup and check commands and factory settings is reused for this many hours. The report names the run it came from. Failed baselines are never cached. Anything that differs runs the baseline again.
+- **`repo_map_chars`** (default 20000; 0 turns it off). The controller builds a map of each selected repository at its base commit: tracked files, configured commands, instruction files, a README excerpt, and each source file's leading comment and top-level definitions. Every role's prompt starts with the same map, so roles spend less time rediscovering the layout and providers can cache the shared prefix. The map is built from files, never from agent output, and cached per commit in local state.
+- **`resume_builder`** (default false). When a later attempt sends feedback to the builder, it resumes the previous attempt's builder session instead of starting cold. If resuming fails, it falls back to a fresh session. This keeps the builder's session on disk (under `~/.codex` or `~/.claude`) instead of ephemeral, so turn it on only where that's acceptable. Codex resumes keep the builder's `workspace-write` sandbox explicitly. No other role ever keeps or resumes a session.
+
+For this repository's own suite, `python3 scripts/run_tests.py` runs the unittest tests in parallel worker processes, with the same test IDs and unittest-style output; it's about 3× faster than serial discovery. `--receipt PATH` writes a coverage receipt, so it can serve as both the configured check and its `coverage_commands` adapter when the factory works on itself.
+
 Worktrees are collaboration isolation, not hostile-code sandboxes. Configured scripts execute candidate code in your environment. Claude has native permissions but this controller does not add an OS sandbox to it. Use trusted projects and appropriate development credentials. Claims of correctness are limited by your tests, evaluations, native policies and human review.
 
 ## Claude plugin
